@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; font-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Post Ripper</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to contract workspace</a>
+  <header class="shell-header">
+    <div class="brand-bar">
+      <div class="brand">Post Ripper <span id="stage-label" class="read-only">Stage 3 · Read-only</span></div>
+      <div class="header-actions">
+        <span id="environment" class="environment-label">Not configured</span>
+        <button id="connection-toggle" class="connection-status" type="button" aria-controls="connection-form" aria-expanded="true"><span class="status-dot" aria-hidden="true"></span><span id="connection-state">Connecting to desktop…</span></button>
+        <button id="theme-toggle" class="button-ghost" type="button" aria-label="Switch to dark appearance">Dark mode</button>
+      </div>
+    </div>
+  </header>
+  <main class="main" id="main" tabindex="-1">
+    <div class="page-heading"><div><h1>Contract setup</h1><p>Load a contract, confirm the settlement details and review the proposed setup.</p></div></div>
+    <section class="panel connection-panel" aria-labelledby="connection-heading">
+      <div class="connection-copy"><h2 id="connection-heading">Connect to Catch-e</h2><p id="connection-detail">Your password stays in the current session.</p></div>
+      <button id="sign-out" type="button" class="button-outlined" hidden>Sign out</button>
+      <form id="connection-form" class="connection-form" autocomplete="off">
+        <label class="field"><span>Environment</span><select id="profile-environment" required><option value="">Choose environment</option><option value="live">Live</option><option value="support">Support</option></select></label>
+        <label class="field"><span>Client ID</span><input id="profile-client" maxlength="128" required spellcheck="false" autocapitalize="none"></label>
+        <label class="field"><span>API username</span><input id="profile-username" maxlength="200" required spellcheck="false" autocapitalize="none"></label>
+        <label class="field"><span>API password</span><input id="profile-password" type="password" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+        <div class="sign-in-actions"><button id="saved-login" type="button" class="button-outlined">Use saved login</button><button id="sign-in" type="submit" class="button-primary">Sign in</button></div>
+      </form>
+      <p id="connection-error" class="inline-error" role="alert" hidden></p>
+    </section>
+    <section class="contract-loader" aria-label="Find a contract">
+      <form id="load-form" class="load-contract-form">
+        <label class="floating-field"><span>Contract ID</span><input id="contract-id" inputmode="numeric" pattern="[1-9][0-9]{0,9}" maxlength="10" required autocomplete="off" disabled></label>
+        <button id="load-contract" type="submit" class="button-primary" disabled>Load contract</button>
+      </form>
+      <p id="notice" class="workspace-message" aria-live="polite"></p>
+      <p id="load-error" class="inline-error" role="alert" hidden></p>
+    </section>
+    <section id="setup-progress" class="panel workspace-panel setup-progress" aria-labelledby="setup-progress-title" hidden>
+      <div class="section-heading"><h2 id="setup-progress-title">Post Ripper progress</h2><span id="progress-count" class="section-note"></span></div>
+      <div id="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="7" aria-valuenow="0" aria-labelledby="setup-progress-title" aria-describedby="progress-status"><span></span></div>
+      <p id="progress-status" class="section-note" role="status"></p>
+    </section>
+    <section class="panel workspace-panel core-result" id="core-result" aria-labelledby="core-result-title" aria-live="polite" hidden>
+      <div class="section-heading"><h2 id="core-result-title"></h2></div>
+      <p id="core-result-verified"></p><p id="core-result-values"></p><p id="core-result-error" class="inline-error"></p>
+      <div id="core-lease-step" class="lease-step" hidden>
+        <p>In Catch-e, open <strong>Lease → Vary</strong>, untick <strong>Overridden</strong> and select <strong>Save</strong>. Confirm here to continue with Vehicle and Finance.</p>
+        <button id="confirm-core-lease" type="button" class="button-primary">I’ve unticked Overridden</button>
+      </div>
+    </section>
+    <section id="billing-coverage" class="panel workspace-panel" aria-labelledby="billing-coverage-title" hidden>
+      <div class="section-heading"><h2 id="billing-coverage-title">Final billing check</h2><span id="billing-coverage-state" class="section-note"></span></div>
+      <div id="billing-coverage-dates"></div>
+      <p id="billing-coverage-note" class="section-note"></p>
+    </section>
+    <section id="empty-view" class="panel empty-view"><h2>Ready when you are</h2><p>Sign in, then enter the Contract ID.</p></section>
+    <div id="contract-view" hidden>
+      <section class="panel identity-panel" aria-labelledby="identity-title">
+        <div class="identity-heading"><h2 id="identity-title">Contract</h2><span id="billing-state" class="loaded-status"></span></div>
+        <dl class="identity-grid"><div><dt>Driver</dt><dd id="driver-name"></dd></div><div><dt>Employer</dt><dd id="employer-name"></dd></div><div><dt>Vehicle</dt><dd id="vehicle-name"></dd></div><div><dt>Registration · term</dt><dd id="vehicle-term"></dd></div></dl>
+      </section>
+      <section id="insurance-follow-up" class="panel workspace-panel insurance-follow-up" aria-labelledby="insurance-title" hidden>
+        <h2 id="insurance-title"></h2><p id="insurance-note"></p>
+      </section>
+      <p id="payment-error" class="inline-error payment-error" role="alert" hidden></p>
+      <section id="settlement-panel" class="panel workspace-panel" aria-labelledby="details-title">
+        <div class="section-heading"><h2 id="details-title">Settlement details</h2></div>
+        <form id="review-form" autocomplete="off">
+          <div class="details-grid">
+            <label class="field"><span>Settlement date</span><input id="settlement-date" type="date" max="9998-12-31" required aria-describedby="settlement-source"><small id="settlement-source"></small></label>
+            <label class="field"><span>First billing date</span><input id="billing-date" type="date" max="9999-12-31" required aria-describedby="billing-source"><small id="billing-source"></small></label>
+            <label class="field"><span>Finance reference</span><input id="finance-reference" maxlength="18" required spellcheck="false" aria-describedby="reference-source"><small id="reference-source"></small></label>
+          </div>
+          <div class="review-actions"><p id="review-error" class="inline-error" role="alert" hidden></p><button id="review-setup" class="button-primary" type="submit">Review setup</button></div>
+        </form>
+      </section>
+      <section class="panel workspace-panel" aria-labelledby="review-title">
+        <div class="section-heading" id="review-heading" tabindex="-1"><h2 id="review-title">Current setup</h2><span id="review-note" class="section-note" aria-live="polite"></span></div>
+        <div id="core-review-actions" class="core-review-actions" hidden>
+          <p id="core-review-status" class="section-note"></p>
+          <button id="core-apply" type="button" class="button-primary" hidden>Apply core setup</button>
+        </div>
+        <details id="setup-breakdown" class="setup-breakdown" open>
+          <summary>Field details and sources</summary>
+          <div id="review-gates" class="review-gates" hidden><h3>Readiness checks</h3><ul id="review-blockers"></ul></div>
+          <div class="setup-table"><table><thead><tr><th scope="col">Field</th><th scope="col">Current value</th><th scope="col" id="proposed-heading" hidden>Proposed</th><th scope="col">Source</th></tr></thead><tbody id="setup-rows"></tbody></table></div>
+          <section id="variance-section" class="review-variance" aria-labelledby="variance-title" hidden>
+            <div class="section-heading"><h2 id="variance-title">Net payment variance</h2><span class="section-note">Preferred range −$1.00 to +$1.00</span></div>
+            <div class="setup-table"><table><thead><tr><th scope="col">Arrangement</th><th scope="col">Life billing budget</th><th scope="col">Life payments</th><th scope="col">Difference</th></tr></thead><tbody id="variance-rows"></tbody></table></div>
+          </section>
+        </details>
+      </section>
+      <section class="panel workspace-panel payment-panel"><details id="payments-details"><summary><span>Payment arrangements</span><span id="payment-count" class="section-note"></span></summary><div class="setup-table"><table><thead><tr><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Interval</th><th scope="col">Total periods¹</th><th scope="col">Deferred</th><th scope="col">First due</th></tr></thead><tbody id="payment-rows"></tbody></table></div><div id="payment-schedules"></div><p class="field-note">¹ Arrangement totals include deferred periods.</p></details></section>
+      <section id="ecm-panel" class="panel workspace-panel" aria-labelledby="ecm-title" hidden>
+        <div class="section-heading"><h2 id="ecm-title" tabindex="-1">ECM and FBT</h2><button id="review-ecm" class="button-outlined" type="button">Review ECM and FBT</button></div>
+        <p id="ecm-error" class="inline-error" role="alert" hidden></p>
+        <p id="ecm-notice" class="section-note" role="status" hidden></p>
+        <form id="ecm-update-form" hidden>
+          <div class="details-grid">
+            <label class="field"><span>Billing period</span><select id="ecm-period" aria-describedby="ecm-period-help"></select></label>
+            <label class="field"><span>Update scope</span><select id="ecm-scope"><option value="period">Selected period only (Edit)</option><option value="year">Selected period through this FBT year</option><option value="future">Selected period onward (Vary)</option></select></label>
+          </div>
+          <p id="ecm-period-help" class="field-note">* Upcoming Lease billing. Subsequent FBT years use their own calculated ECM amounts.</p>
+          <label class="ecm-confirmation"><input id="ecm-lease-confirmed" type="checkbox"> I’ve unticked Overridden in Catch-e’s Lease tab.</label>
+          <label class="ecm-confirmation" id="ecm-payroll-confirmation"><input id="ecm-payroll-confirmed" type="checkbox"> I’ve confirmed the saved Lease dates against payroll.</label>
+          <div class="review-actions"><button id="preview-ecm-update" class="button-primary" type="submit">Review Lease budget update</button></div>
+        </form>
+        <div id="ecm-review-values"></div>
+      </section>
+      <section id="manual-panel" class="panel workspace-panel manual-panel" aria-labelledby="manual-title">
+        <div><h2 id="manual-title">Manual in Catch-e · Lease Overridden</h2><p id="manual-instructions">Before generating payment schedules, untick Overridden on the Lease tab in Catch-e. Then reload this contract and review again. Catch-e’s API does not verify this checkbox.</p></div>
+        <button id="reload-contract" class="button-outlined" type="button">Reload contract</button>
+        <div id="payment-actions" hidden>
+          <button id="confirm-payment-lease" type="button" class="button-primary">I’ve unticked Overridden</button>
+          <div class="payment-buttons">
+            <button id="review-finance" class="button-primary" type="button" disabled>Review Finance</button>
+            <button id="review-fee" class="button-primary" type="button" disabled>Review Management Fee</button>
+            <button id="review-insurance" class="button-primary" type="button" hidden disabled>Review Insurance</button>
+          </div>
+        </div>
+      </section>
+      <section class="panel workspace-panel" id="payment-review-panel" aria-labelledby="payment-review-title" tabindex="-1" hidden>
+        <div class="section-heading"><h2 id="payment-review-title"></h2><span id="payment-review-status" class="section-note" aria-live="polite"></span></div>
+        <div id="payment-review-values"></div>
+        <div class="review-actions"><button id="payment-apply" type="button" class="button-primary" hidden>Continue to approval</button></div>
+      </section>
+      <section id="issues-section" class="issues" aria-labelledby="issues-title" hidden><h2 id="issues-title">Some information could not be verified</h2><ul id="issues-list"></ul></section>
+    </div>
+  </main>
+  <dialog id="core-approval" aria-labelledby="core-approval-title">
+    <h2 id="core-approval-title">Apply core setup</h2>
+    <p id="core-approval-description" class="payment-target"></p>
+    <div id="core-approval-changes" class="core-approval-changes"></div>
+    <div class="review-actions"><button id="core-cancel" class="button-outlined" type="button" autofocus>Cancel</button><button id="core-confirm" class="button-primary" type="button">Confirm and apply</button></div>
+  </dialog>
+  <dialog id="payment-approval" aria-labelledby="payment-approval-title">
+    <header>
+      <h2 id="payment-approval-title"></h2>
+      <p id="payment-approval-target" class="payment-target"></p>
+      <p id="payment-approval-account" class="section-note"></p>
+    </header>
+    <dl class="approval-facts">
+      <div><dt>Payee</dt><dd id="payment-approval-payee"></dd></div>
+      <div><dt>Frequency</dt><dd id="payment-approval-frequency"></dd></div>
+      <div><dt>First payment</dt><dd id="payment-approval-first"></dd></div>
+      <div><dt>Final payment</dt><dd id="payment-approval-final"></dd></div>
+    </dl>
+    <p id="payment-approval-count" class="approval-count"></p>
+    <table class="approval-amounts" aria-label="Amounts per payment">
+      <thead><tr><th scope="col">Payment</th><th scope="col">Net</th><th scope="col">GST</th></tr></thead>
+      <tbody id="payment-approval-amounts"></tbody>
+    </table>
+    <div class="review-actions"><button id="payment-cancel" class="button-outlined" type="button" autofocus>Cancel</button><button id="payment-confirm" class="button-primary" type="button">Create arrangement</button></div>
+  </dialog>
+  <dialog id="ecm-approval" aria-labelledby="ecm-approval-title">
+    <h2 id="ecm-approval-title">Approve Lease budget update</h2>
+    <p id="ecm-approval-target" class="payment-target"></p>
+    <p id="ecm-approval-scope" class="section-note"></p>
+    <div id="ecm-approval-values"></div>
+    <div class="review-actions"><button id="ecm-cancel" class="button-outlined" type="button" autofocus>Cancel</button><button id="ecm-confirm" class="button-primary" type="button">Apply ECM budget changes</button></div>
+  </dialog>
+</body>
+</html>

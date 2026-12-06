@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+output/
+*.spec
+*.log
+.env
+.env.*
+*.local.json
+*.local.*
+discovery/
