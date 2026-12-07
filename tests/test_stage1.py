@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from app import APP_PAGE, DesktopBridge, allows_page, allows_resource
 from app_settings import Profile, SettingsError, SettingsStore
 from catch_e_client import APIError, CatchEClient, IdentityError
-from catch_e_rate_limit import CatchERateLimiter
+from catch_e_rate_limit import CatchERateLimiter, catch_e_pacing
 from contract_workspace import ContractWorkspace, date_value
 
 
@@ -39,6 +39,29 @@ class RateLimitTests(unittest.TestCase):
             self.assertEqual(caught.exception.status, 429)
         self.assertEqual(calls, [35])
         self.assertEqual(sleeps, [])
+        request = SimpleNamespace(get_method=lambda: "POST")
+        with self.assertRaisesRegex(RuntimeError, "120"):
+            limiter.open(opener, request, timeout=35)
+        self.assertEqual(calls, [35])
+        self.assertEqual(sleeps, [])
+
+    def test_batch_pacing_restores_normal_spacing(self):
+        now, sent = [10], []
+        limiter = CatchERateLimiter(clock=lambda: now[0], wait=lambda delay: now.__setitem__(0, now[0] + delay))
+        opener = SimpleNamespace(open=lambda request, timeout: sent.append(now[0]))
+        request = SimpleNamespace(get_method=lambda: "GET")
+        limiter.open(opener, request, timeout=35)
+        with catch_e_pacing(1.6):
+            limiter.open(opener, request, timeout=35)
+        limiter.open(opener, request, timeout=35)
+        self.assertEqual(sent, [10, 11.6, 12.1])
+
+    def test_payroll_invoice_period_is_a_bounded_read(self):
+        path = "/fm/contract/budgets?contract_id=123&billing_period=9&page_size=25&page=1"
+        self.assertTrue(CatchEClient.allows_request("GET", path))
+        self.assertFalse(CatchEClient.allows_request("POST", path))
+        self.assertFalse(CatchEClient.allows_request("GET", path.replace("&billing_period=9", "")))
+        self.assertFalse(CatchEClient.allows_request("GET", path.replace("page=1", "page=21")))
 
 
 class Response(io.BytesIO):

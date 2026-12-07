@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from app_settings import Profile, SettingsError
 from catch_e_client import APIError, CatchEClient, CatchEConnectionError, IdentityError, identifier
+from catch_e_rate_limit import catch_e_pacing, limiter_for
 from contract_setup import (CYCLES, PAYMENT_GROUPS, billing_coverage, build_review, calendar_date, normalize_inputs,
                             known_status_account, record_id, reference_prefill, schedule_rows)
 from core_setup import (AFTER_LEASE, BEFORE_LEASE, BILLING_FIELDS, CORE_STEPS, CONTRACT_FIELDS, ProofReader,
@@ -131,6 +132,8 @@ class ContractWorkspace:
                     self._version += 1
             return {"version": self._version, "state": self._state, "busy": self._busy,
                     "profile": asdict(self.profile) if self.profile else None, "theme": self.store.theme,
+                    "cooldownSeconds": (limiter_for(CatchEClient.HOSTS[self.profile.environment], self.profile.client_id)
+                                        .cooldown_seconds() if self.profile else 0),
                     "readOnly": not self.core_enabled, "contract": deepcopy(self._record), "review": deepcopy(self._review),
                     "coreResult": deepcopy(self._core_result), "notice": self._notice,
                     "leaseConfirmed": self._lease_confirmed, "verifiedPayments": list(self._verified_payments),
@@ -661,7 +664,8 @@ class ContractWorkspace:
                     raise APIError("Prepare a fresh Lease budget preview before applying.")
                 self._ecm_update = self._ecm_plan = self._ecm_review = None
                 self._payroll_review = self._payroll_input = None
-            verified = execute_ecm_batch(reader, batch, batch.approval, self._ecm_journal)
+            with catch_e_pacing(1.6 if len(batch.plans) > 1 else 0.5):
+                verified = execute_ecm_batch(reader, batch, batch.approval, self._ecm_journal)
             try:
                 contract = reader.entity("contract", record["id"])
                 quote = self._linked_quote(reader, contract)
@@ -710,7 +714,7 @@ class ContractWorkspace:
             with self._lock:
                 if self.reader is not reader or self._record is not record:
                     raise APIError("The selected contract changed during payroll review.")
-                self._payroll_input = (source, digest, workbook)
+                self._payroll_input = (source, digest)
                 self._payroll_review = {"id": uuid4().hex, "sourceVersion": source_version,
                                         "filename": source.name, "advices": advices}
             return {"ok": True}
@@ -730,14 +734,11 @@ class ContractWorkspace:
                 advice = next((entry for entry in review["advices"] if entry["year"] == year), None)
                 if advice is None:
                     raise APIError("Choose a reviewed FBT year.")
-                source, digest, workbook = self._payroll_input
+                source, digest = self._payroll_input
             contract_id = record["id"]
             destination = choose_output(f"{contract_id} Payroll Advice {year - 1}-{year}.pdf")
             if destination is None:
                 return {"ok": True}
-            contract = reader.entity("contract", contract_id)
-            if lease_advice(reader, contract, self._linked_quote(reader, contract), workbook) != review["advices"]:
-                raise APIError("The saved Lease figures changed. Select the workbook again to refresh both advices.")
             return {"ok": True, "notice": "Saved " + export_pdf(source, digest, advice, destination)}
         except (APIError, OSError) as error:
             return {"ok": False, "error": str(error) if isinstance(error, APIError) else "Could not save the PDF to the selected folder."}

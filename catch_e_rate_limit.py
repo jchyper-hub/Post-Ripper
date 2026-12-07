@@ -1,12 +1,25 @@
 """Process-wide pacing and HTTP 429 handling for a Catch-e tenant."""
 
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from email.message import Message
 from email.utils import parsedate_to_datetime
 from math import ceil
 from threading import Lock
 from time import monotonic, sleep, time
 from urllib.error import HTTPError
+
+_minimum_interval = ContextVar("catch_e_minimum_interval", default=0)
+
+
+@contextmanager
+def catch_e_pacing(interval):
+    setting = _minimum_interval.set(max(interval, _minimum_interval.get()))
+    try:
+        yield
+    finally:
+        _minimum_interval.reset(setting)
 
 
 def rate_limit_headers(headers):
@@ -34,7 +47,7 @@ class RateLimitWait(RuntimeError):
 
 
 class CatchERateLimiter:
-    def __init__(self, *, interval=0.10, clock=monotonic, wall_clock=time, wait=sleep):
+    def __init__(self, *, interval=0.50, clock=monotonic, wall_clock=time, wait=sleep):
         self.interval = interval
         self.clock = clock
         self.wall_clock = wall_clock
@@ -53,7 +66,8 @@ class CatchERateLimiter:
         while True:
             with self.lock:
                 now = self.clock()
-                delay = max(self.last_request + self.interval, self.cooldown_until) - now
+                interval = max(self.interval, _minimum_interval.get())
+                delay = max(self.last_request + interval, self.cooldown_until) - now
                 if deadline is not None and now + max(0, delay) >= deadline:
                     if delay > 0 and self.cooldown_until > now:
                         raise RateLimitWait(self.cooldown_until - now)
@@ -98,13 +112,13 @@ class CatchERateLimiter:
                 self.cooldown_until = max(self.cooldown_until, self.clock() + delay)
 
     def open(self, opener, request, *, timeout, recheck=None):
-        deadline = self.clock() + timeout if request.get_method() == "GET" else None
+        deadline = self.clock() + timeout
         for attempt in range(3):
             self._pace(deadline)
             if recheck is not None:
                 recheck()
             try:
-                remaining = deadline - self.clock() if deadline is not None else timeout
+                remaining = deadline - self.clock()
                 if remaining <= 0:
                     raise TimeoutError
                 response = opener.open(request, timeout=remaining)

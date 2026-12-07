@@ -9,6 +9,7 @@
   let active = false;
   let activeOperation = null;
   let operationStarted = 0;
+  let cooldownUntil = 0;
   let profileInitialized = false;
   let initialStateReceived = false;
   let formOpen = true;
@@ -34,7 +35,7 @@
     apply_setup:'Applying approved setup…', confirm_lease:'Refreshing Catch-e after the Lease change…',
     review_payment:'Checking payment sources and arrangements…', apply_payment:'Creating the arrangement and verifying the schedule…',
     review_ecm:'Reading FBT years and saved ECM budgets…', preview_ecm_update:'Checking the selected Lease budget periods…',
-    review_payroll:'Preparing payroll advice…', save_payroll_pdf:'Checking saved amounts and exporting PDF…',
+    review_payroll:'Preparing payroll advice…', save_payroll_pdf:'Exporting reviewed Payroll Advice PDF…',
     apply_ecm_update:'Applying and verifying the selected Lease budget changes…'
   };
   const inputFields = {
@@ -50,7 +51,7 @@
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error('The desktop request is taking longer than expected. Wait for it to finish and refresh the contract.'));
-      }, operation.op === 'apply_ecm_update' ? 900000 : 300000);
+      }, operation.op === 'apply_ecm_update' ? 1800000 : 300000);
       pending.set(id, {resolve, reject, timer});
       bridge.postMessage({id, ...operation});
     });
@@ -68,6 +69,14 @@
 
   function setText(id, value) { el(id).textContent = value; }
   function showError(id, message) { el(id).textContent = message || ''; el(id).hidden = !message; }
+  function renderCooldown() {
+    const remaining = Math.max(0, Math.ceil((cooldownUntil - performance.now()) / 1000));
+    const elapsed = remaining === 0 && cooldownUntil > 0;
+    if (elapsed) cooldownUntil = 0;
+    const formatted = Math.floor(remaining / 60) + 'm ' + String(remaining % 60).padStart(2, '0') + 's';
+    showError('catch-e-cooldown', remaining ? 'Catch-e requests paused. Try again in ' + formatted + '.' : '');
+    return elapsed;
+  }
   function formatDate(value) {
     if (!value) return 'Not set';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
@@ -408,14 +417,15 @@
     return wrapper;
   }
 
-  function renderPayroll(record, busy) {
+  function renderPayroll(record, busy, networkBusy) {
     const panel = el('payroll-panel');
     panel.hidden = !record?.inputs.settlementDate;
-    el('choose-payroll').disabled = busy;
+    el('choose-payroll').disabled = networkBusy;
     const review = !panel.hidden && state.payrollReview?.sourceVersion === record.sourceVersion ? state.payrollReview : null;
     const view = el('payroll-values');
     view.replaceChildren();
-    setText('payroll-help', review?.filename || 'Generate and populate one Payroll Advice in Catch-e, then select the saved .xlsx file.');
+    setText('payroll-help', review ? review.filename + ' · Select the workbook again if the saved Lease figures change.'
+      : 'Generate and populate one Payroll Advice in Catch-e, then select the saved .xlsx file.');
     if (!review) return;
     const dollars = value => Number(value).toLocaleString('en-AU', {style:'currency', currency:'AUD'});
     for (const advice of review.advices) {
@@ -620,8 +630,12 @@
   }
 
   function render(next) {
-    if (next && (!state || next.version >= state.version)) state = next;
+    if (next && (!state || next.version >= state.version)) {
+      state = next;
+      cooldownUntil = next.cooldownSeconds > 0 ? performance.now() + next.cooldownSeconds * 1000 : 0;
+    }
     if (!state) return;
+    renderCooldown();
     if (!initialStateReceived) {
       if (state.contract) el('contract-id').value = state.contract.id;
       initialStateReceived = true;
@@ -634,6 +648,7 @@
     }
     const connected = state.state === 'connected';
     const busy = active || !!state.busy;
+    const networkBusy = busy || cooldownUntil > 0;
     if (connected) formOpen = false;
     if (state.state === 'lost') formOpen = true;
     const environment = state.profile && state.profile.environment;
@@ -649,9 +664,11 @@
     el('connection-form').hidden = !formOpen || connected;
     el('sign-out').hidden = !connected;
     el('sign-out').disabled = busy;
-    el('connection-form').querySelectorAll('input,select,button').forEach(node => { node.disabled = busy || connected; });
+    el('connection-form').querySelectorAll('input,select,button').forEach(node => {
+      node.disabled = (node.tagName === 'BUTTON' ? networkBusy : busy) || connected;
+    });
     el('contract-id').disabled = !connected || busy;
-    el('load-contract').disabled = !connected || busy;
+    el('load-contract').disabled = !connected || networkBusy;
     setText('load-contract', busy && state.busy === 'load_contract' ? 'Loading…' : 'Load contract');
     el('theme-toggle').disabled = busy;
     document.documentElement.dataset.theme = state.theme;
@@ -666,7 +683,7 @@
     const increaseReady = !!(matches && state.review?.billingCorrection && state.review.id === acceptedReview &&
       state.review.sourceVersion === record.sourceVersion);
     const canReviewIncrease = !!(matches && state.paymentsEnabled && record.billingCheck?.state === 'adjustment' && !result?.error);
-    renderBillingCoverage(result?.billingCheck || (matches ? record.billingCheck : null), increaseReady, canReviewIncrease, busy);
+    renderBillingCoverage(result?.billingCheck || (matches ? record.billingCheck : null), increaseReady, canReviewIncrease, networkBusy);
     const waitingForLease = !!result && result.state === 'Waiting for Lease Overridden';
     const resumingCore = result?.state === 'Working' && activeOperation === 'confirm_lease';
     const leaseConfirmed = state.leaseConfirmed === el('contract-id').value.trim();
@@ -681,18 +698,18 @@
     setText('core-result-values', values.join(' · '));
     setText('core-result-error', result?.error || '');
     el('core-lease-step').hidden = !waitingForLease;
-    el('confirm-core-lease').disabled = busy;
+    el('confirm-core-lease').disabled = networkBusy;
     el('contract-view').hidden = !matches || waitingForLease || resumingCore;
     el('empty-view').hidden = !!matches || !!result || busy;
-    el('review-setup').disabled = busy || !matches;
-    el('reload-contract').disabled = busy || !matches;
+    el('review-setup').disabled = networkBusy || !matches;
+    el('reload-contract').disabled = networkBusy || !matches;
     for (const [input] of Object.values(inputFields)) el(input).disabled = busy || !matches;
-    el('core-apply').disabled = busy;
+    el('core-apply').disabled = networkBusy;
     if (el('core-approval').open && (!matches || !state.review?.coreReady || state.review.id !== approvalReview)) el('core-approval').close();
     const payment = matches && state.paymentReview?.sourceVersion === record.sourceVersion ? state.paymentReview : null;
-    renderPayment(payment, busy);
-    renderEcm(matches ? record : null, busy);
-    renderPayroll(matches ? record : null, busy);
+    renderPayment(payment, networkBusy);
+    renderEcm(matches ? record : null, networkBusy);
+    renderPayroll(matches ? record : null, busy, networkBusy);
     el('payment-actions').hidden = !state.paymentsEnabled;
     if (!matches) {
       if (renderedSource !== null) {
@@ -713,7 +730,7 @@
       if (anchor.nextElementSibling !== el('payment-review-panel')) {
         anchor.after(el('payment-review-panel'), el('manual-panel'));
       }
-      renderNextPayment(record, payment, busy, leaseConfirmed);
+      renderNextPayment(record, payment, networkBusy, leaseConfirmed);
     }
     const review = state.review?.id === acceptedReview && state.review.sourceVersion === renderedSource ? state.review : null;
     if (sourceChanged || renderedReview !== (review?.id ?? null)) {
@@ -727,6 +744,11 @@
   }
   async function run(operation, errorId) {
     if (active) return;
+    if (cooldownUntil > performance.now() && busyLabels[operation.op] && operation.op !== 'save_payroll_pdf') {
+      renderCooldown();
+      el('catch-e-cooldown').scrollIntoView({block:'nearest'});
+      return;
+    }
     active = true; activeOperation = operation.op; operationStarted = performance.now(); showError(errorId, ''); render();
     let focus = null;
     try {
@@ -763,7 +785,7 @@
       if (['review_payment', 'apply_payment'].includes(operation.op) && reply.ok && reply.state.paymentReview?.result) {
         focus = ['review-fee', 'review-insurance'].find(id => !el(id).hidden) || 'payment-review-panel';
       }
-      if (reply.error) showError(errorId, reply.error);
+      if (reply.error && !(cooldownUntil && reply.error.startsWith('Catch-e is limiting requests.'))) showError(errorId, reply.error);
       if (reply.field && Object.hasOwn(inputFields, reply.field)) focus = inputFields[reply.field][0];
     } catch (error) {
       showError(errorId, error.message || 'The desktop request could not be completed.');
@@ -976,6 +998,7 @@
 
   if (bridge) {
     send({op:'get_state'}).then(reply => render(reply.state)).catch(error => showError('connection-error', error.message));
+    setInterval(() => { if (renderCooldown()) render(); }, 1000);
     let checkingProgress = false;
     setInterval(async () => {
       if (!active || !busyLabels[activeOperation] || checkingProgress) return;

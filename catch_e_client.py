@@ -124,7 +124,9 @@ class CatchEClient:
             ecm_period = (filters == {"contract_id", "posting_class_code", "billing_period"}
                           and query["posting_class_code"] in CatchEClient.ECM_CLASSES
                           and bool(re.fullmatch(r"[1-9][0-9]{0,2}", query["billing_period"])) and page == 1)
-            return contract_id and page <= 20 and (standard or ecm_period)
+            invoice_period = (filters == {"contract_id", "billing_period"}
+                              and bool(re.fullmatch(r"[1-9][0-9]{0,2}", query["billing_period"])))
+            return contract_id and page <= 20 and (standard or ecm_period or invoice_period)
         if parts.path == "/fm/suppliers":
             return filters == {"supplier_code", "status"} and query["supplier_code"] == "INTERNAL" and query["status"] == "active" and page == 1
         if parts.path == "/gl/posting-maps":
