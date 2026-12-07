@@ -1,10 +1,16 @@
 # Post Ripper
 
-Post Ripper is a Windows desktop app for reviewing a settled Catch-e lease. The public build is read-only apart from signing in. It displays the current setup, saved payment arrangements and the Employee Contribution Method (ECM) assessment for each fringe benefits tax (FBT) year.
+Post Ripper is a Windows desktop app for reviewing a settled Catch-e lease and preparing initial Payroll Advice PDFs. The public build has read-only access to Catch-e records. It displays the current setup, saved payment arrangements and the Employee Contribution Method (ECM) assessment for each fringe benefits tax (FBT) year.
 
 After signing in with your Catch-e API credentials, load a contract and select **Review ECM and FBT**. The review uses the statutory rate, the applicable vehicle FBT value and days held. It allocates the contribution across the year's remaining pays and shows the proposed Employee Contribution and ECM Clearing amounts. When payroll dates are unavailable, it labels the saved Lease dates as the basis of the estimate. Years with earlier pays require reconciliation of contributions already made.
 
 Use the billing period and scope controls to inspect one billing, the rest of its FBT year, or subsequent billings. The FBT cross-check flags positive budget or actual fringe benefit figures and shows when part of the result is unavailable.
+
+## Prepare Payroll Advice
+
+Generate and populate one Catch-e Payroll Advice workbook, then load the same contract in Post Ripper and select the saved `.xlsx` file under **Payroll Advice**. The app checks the saved Lease billing and ECM figures, then shows an advice for each of the first two FBT years with billings. The second advice starts with the first saved billing in April or later. An EV marked **EV Exempt Reportable** has zero ECM.
+
+The review shows the pre-tax deduction including the uploaded Luxury Car Charge, post-tax ECM, total deductions and the separate Lease invoice amount. Save a PDF for each reviewed year. This workflow requires desktop Microsoft Excel on Windows, opens the source workbook read-only, and applies to initial deductions before billing begins.
 
 ## Run from source
 

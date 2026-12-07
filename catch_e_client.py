@@ -281,14 +281,18 @@ class CatchEClient:
         return rows
 
     def budgets(self, contract_id, code, *, period=None):
-        filters = {"contract_id": identifier(contract_id), "posting_class_code": code}
+        filters = {"contract_id": identifier(contract_id)}
+        if code is not None:
+            filters["posting_class_code"] = code
         if period is not None:
-            if code not in self.ECM_CLASSES or type(period) is not int or not 1 <= period <= 999:
-                raise APIError("Select a valid billing period in Employee Contribution or ECM Clearing.")
+            if (code is not None and code not in self.ECM_CLASSES) or type(period) is not int or not 1 <= period <= 999:
+                raise APIError("Select a valid billing period.")
             filters["billing_period"] = period
+        elif code is None:
+            raise APIError("Select a billing period to read its Lease budget.")
         rows = self._collection("/fm/contract/budgets", ("contract_budgets", "fm_contract_budgets"),
-                                filters, ("id",), 1 if period is not None else 20)
-        if any(str(row.get("contract_id")) != contract_id or row.get("posting_class_code") != code
+                                filters, ("id",), 1 if period is not None and code is not None else 20)
+        if any(str(row.get("contract_id")) != contract_id or (code is not None and row.get("posting_class_code") != code)
                or (period is not None and row.get("billing_period") != period) for row in rows):
             raise APIError("A budget row does not match the selected contract and posting class.")
         return rows

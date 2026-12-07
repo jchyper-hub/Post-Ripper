@@ -25,15 +25,16 @@
   let progressContract = null;
   let displayedSteps = 0;
   const paymentLabels = {finance:'Finance', 'management-fee':'Management Fee', 'comprehensive-insurance':'Comprehensive Insurance'};
-  const payeeLabels = {finance:'Financier', 'management-fee':'INTERNAL', 'comprehensive-insurance':'Example Insurance'};
+  const payeeLabels = {finance:'Financier', 'management-fee':'INTERNAL', 'comprehensive-insurance':'Insurance provider'};
   const insuranceComponents = {INS:'Premium', FSL:'Fire services levy', INSFEE:'Broker fee', ISD:'Stamp duty'};
-  const insuranceClassCodes = {'800009':'INS', '800068':'FSL', '800069':'INSFEE', '800082':'ISD'};
+  const insuranceClassCodes = {'100009':'INS', '100068':'FSL', '100069':'INSFEE', '100082':'ISD'};
   const busyLabels = {
     sign_in:'Connecting to Catch-e…', sign_in_saved:'Connecting to Catch-e…',
     load_contract:'Loading the contract from Catch-e…', review_setup:'Checking contract and billing details…',
     apply_setup:'Applying approved setup…', confirm_lease:'Refreshing Catch-e after the Lease change…',
     review_payment:'Checking payment sources and arrangements…', apply_payment:'Creating the arrangement and verifying the schedule…',
     review_ecm:'Reading FBT years and saved ECM budgets…', preview_ecm_update:'Checking the selected Lease budget periods…',
+    review_payroll:'Preparing payroll advice…', save_payroll_pdf:'Checking saved amounts and exporting PDF…',
     apply_ecm_update:'Applying and verifying the selected Lease budget changes…'
   };
   const inputFields = {
@@ -407,6 +408,43 @@
     return wrapper;
   }
 
+  function renderPayroll(record, busy) {
+    const panel = el('payroll-panel');
+    panel.hidden = !record?.inputs.settlementDate;
+    el('choose-payroll').disabled = busy;
+    const review = !panel.hidden && state.payrollReview?.sourceVersion === record.sourceVersion ? state.payrollReview : null;
+    const view = el('payroll-values');
+    view.replaceChildren();
+    setText('payroll-help', review?.filename || 'Generate and populate one Payroll Advice in Catch-e, then select the saved .xlsx file.');
+    if (!review) return;
+    const dollars = value => Number(value).toLocaleString('en-AU', {style:'currency', currency:'AUD'});
+    for (const advice of review.advices) {
+      const heading = document.createElement('h3');
+      heading.textContent = advice.label;
+      const description = document.createElement('p');
+      description.className = 'field-note';
+      const basis = advice.statutory ? advice.daysHeld + ' days held · ' + dollars(advice.annualEcm) + ' total ECM · FBT checked'
+        : advice.evExempt ? 'FBT-exempt EV · zero ECM' : 'Zero ECM';
+      description.textContent = advice.count + ' billings · ' + basis;
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'button-primary';
+      save.disabled = busy;
+      save.textContent = 'Save ' + advice.label + ' PDF';
+      save.addEventListener('click', () => {
+        showError('payroll-notice', '');
+        run({op:'save_payroll_pdf', reviewId:review.id, year:advice.year}, 'payroll-error');
+      });
+      const actions = document.createElement('div');
+      actions.className = 'review-actions';
+      actions.appendChild(save);
+      view.append(heading, description, ecmTable('Amounts per billing',
+        ['First billing', 'Billings', 'Pre-tax deduction', 'LCC included', 'Post-tax ECM', 'Total deductions', 'Lease invoice'],
+        advice.rates.map(rate => [formatDate(rate.from), rate.count, dollars(rate.preTax), dollars(rate.lcc),
+          dollars(rate.postTax), dollars(rate.total), dollars(rate.invoice)])), actions);
+    }
+  }
+
   function renderEcm(record, busy) {
     const panel = el('ecm-panel');
     const view = el('ecm-review-values');
@@ -489,7 +527,8 @@
       review.years.map(row => {
         const [first, second] = row.shortfalls;
         const positive = second ? 'Budget and actual shortfall' : first === 'budget' ? 'Budget shortfall' : 'Actual shortfall';
-        const result = first ? positive + (row.incomplete ? ' · partial data' : '')
+        const result = review.evExempt ? (row.incomplete ? 'Reporting data incomplete' : 'Exempt EV · reportable values')
+          : first ? positive + (row.incomplete ? ' · partial data' : '')
           : row.incomplete ? 'FBT result incomplete' : 'No positive balance';
         return [formatDate(row.ending), money(row.budget), money(row.actual), result];
       }));
@@ -502,7 +541,8 @@
     view.insertBefore(fbt, status.nextSibling);
     const basis = document.createElement('p');
     basis.className = 'field-note';
-    basis.textContent = 'A positive Catch-e fringe benefit indicates a post-tax shortfall on the reported basis. Catch-e describes both figures as year to date.';
+    basis.textContent = review.evExempt ? 'Catch-e reports these EV figures for reporting purposes. This treatment requires zero ECM.'
+      : 'A positive Catch-e fringe benefit indicates a post-tax shortfall on the reported basis. Catch-e describes both figures as year to date.';
     fbt.after(basis);
     if (review.issues.length) {
       const list = document.createElement('ul');
@@ -552,15 +592,20 @@
     el('ecm-approval').showModal();
   }
 
-  function renderBillingCoverage(check) {
+  function renderBillingCoverage(check, increaseReady, canReview, busy) {
     el('billing-coverage').hidden = !state.paymentsEnabled || !check;
+    el('review-billing-increase').hidden = !increaseReady && !canReview;
+    el('review-billing-increase').disabled = busy;
+    setText('review-billing-increase', increaseReady ? 'Review billing increase' : 'Review setup for billing increase');
     if (!check) return;
-    const signature = JSON.stringify(check);
+    const signature = JSON.stringify([check, increaseReady, canReview]);
     if (signature === renderedBilling) return;
     renderedBilling = signature;
     const labels = {verified:'Verified', adjustment:'Additional billing needed', review:'Review required', unsupported:'Check unavailable'};
-    setText('billing-coverage-state', labels[check.state]);
-    setText('billing-coverage-note', check.message);
+    setText('billing-coverage-state', increaseReady ? 'Increase ready for approval' : labels[check.state]);
+    setText('billing-coverage-note', increaseReady ? 'Post Ripper will increase periodic billings from ' + check.savedCount +
+      ' to ' + check.count + ' and add the final invoice on ' + formatDate(check.final) + ' once you approve.'
+      : canReview ? check.message + ' Review setup to check and approve the increase.' : check.message);
     const details = el('billing-coverage-dates');
     details.replaceChildren();
     if (check.leaseEnd) {
@@ -618,7 +663,10 @@
     const record = state.contract;
     const matches = record && record.id === el('contract-id').value.trim();
     const result = state.coreResult?.contractId === el('contract-id').value.trim() ? state.coreResult : null;
-    renderBillingCoverage(result?.billingCheck || (matches ? record.billingCheck : null));
+    const increaseReady = !!(matches && state.review?.billingCorrection && state.review.id === acceptedReview &&
+      state.review.sourceVersion === record.sourceVersion);
+    const canReviewIncrease = !!(matches && state.paymentsEnabled && record.billingCheck?.state === 'adjustment' && !result?.error);
+    renderBillingCoverage(result?.billingCheck || (matches ? record.billingCheck : null), increaseReady, canReviewIncrease, busy);
     const waitingForLease = !!result && result.state === 'Waiting for Lease Overridden';
     const resumingCore = result?.state === 'Working' && activeOperation === 'confirm_lease';
     const leaseConfirmed = state.leaseConfirmed === el('contract-id').value.trim();
@@ -644,6 +692,7 @@
     const payment = matches && state.paymentReview?.sourceVersion === record.sourceVersion ? state.paymentReview : null;
     renderPayment(payment, busy);
     renderEcm(matches ? record : null, busy);
+    renderPayroll(matches ? record : null, busy);
     el('payment-actions').hidden = !state.paymentsEnabled;
     if (!matches) {
       if (renderedSource !== null) {
@@ -685,7 +734,11 @@
       if (Object.hasOwn(operation, 'password')) operation.password = null;
       if (operation.op === 'review_setup' && reply.ok && reply.state.review?.sourceVersion === operation.sourceVersion) {
         acceptedReview = reply.state.review.id;
-        focus = 'review-heading';
+        focus = reply.state.review.billingCorrection ? 'review-billing-increase' : 'review-heading';
+      }
+      if (operation.op === 'apply_setup' && reply.ok && reply.state.review?.billingCorrection) {
+        acceptedReview = reply.state.review.id;
+        focus = 'review-billing-increase';
       }
       render(reply.state);
       if (operation.op === 'apply_setup' && reply.state.coreResult) el('core-result').scrollIntoView({block:'nearest'});
@@ -705,6 +758,8 @@
         showError('ecm-notice', reply.notice);
         focus = 'ecm-title';
       }
+      if (operation.op === 'review_payroll' && reply.ok && reply.state.payrollReview) focus = 'payroll-title';
+      if (operation.op === 'save_payroll_pdf' && reply.ok && reply.notice) showError('payroll-notice', reply.notice);
       if (['review_payment', 'apply_payment'].includes(operation.op) && reply.ok && reply.state.paymentReview?.result) {
         focus = ['review-fee', 'review-insurance'].find(id => !el(id).hidden) || 'payment-review-panel';
       }
@@ -751,6 +806,10 @@
   }
   el('load-form').addEventListener('submit', event => { event.preventDefault(); loadContract(); });
   el('reload-contract').addEventListener('click', loadContract);
+  el('review-billing-increase').addEventListener('click', () => {
+    if (state?.review?.billingCorrection && state.review.id === acceptedReview) el('core-apply').click();
+    else el('review-form').requestSubmit();
+  });
   el('core-apply').addEventListener('click', () => {
     const review = state?.review;
     if (!review?.coreReady || review.id !== acceptedReview || active) return;
@@ -820,6 +879,12 @@
     const record = state?.contract;
     if (!record || record.id !== el('contract-id').value.trim()) return;
     run({op:'review_ecm', contractId:record.id, sourceVersion:record.sourceVersion}, 'ecm-error');
+  });
+  el('choose-payroll').addEventListener('click', () => {
+    const record = state?.contract;
+    if (!record) return;
+    showError('payroll-notice', '');
+    run({op:'review_payroll', contractId:record.id, sourceVersion:record.sourceVersion}, 'payroll-error');
   });
   el('ecm-update-form').addEventListener('change', () => updateEcmSelection(renderedEcm, active || !!state?.busy));
   el('ecm-update-form').addEventListener('submit', event => {

@@ -59,6 +59,7 @@
       <div class="section-heading"><h2 id="billing-coverage-title">Final billing check</h2><span id="billing-coverage-state" class="section-note"></span></div>
       <div id="billing-coverage-dates"></div>
       <p id="billing-coverage-note" class="section-note"></p>
+      <div class="review-actions"><button id="review-billing-increase" class="button-primary" type="button" hidden>Review billing increase</button></div>
     </section>
     <section id="empty-view" class="panel empty-view"><h2>Ready when you are</h2><p>Sign in, then enter the Contract ID.</p></section>
     <div id="contract-view" hidden>
@@ -130,6 +131,16 @@
         <div class="section-heading"><h2 id="payment-review-title"></h2><span id="payment-review-status" class="section-note" aria-live="polite"></span></div>
         <div id="payment-review-values"></div>
         <div class="review-actions"><button id="payment-apply" type="button" class="button-primary" hidden>Continue to approval</button></div>
+      </section>
+      <section id="payroll-panel" class="panel workspace-panel" aria-labelledby="payroll-title" hidden>
+        <div class="section-heading">
+          <h2 id="payroll-title" tabindex="-1">Payroll Advice</h2>
+          <button id="choose-payroll" class="button-outlined" type="button">Select populated workbook</button>
+        </div>
+        <p id="payroll-help" class="field-note">Generate and populate one Payroll Advice in Catch-e, then select the saved .xlsx file.</p>
+        <p id="payroll-error" class="inline-error" role="alert" hidden></p>
+        <p id="payroll-notice" class="section-note" role="status" hidden></p>
+        <div id="payroll-values"></div>
       </section>
       <section id="issues-section" class="issues" aria-labelledby="issues-title" hidden><h2 id="issues-title">Some information could not be verified</h2><ul id="issues-list"></ul></section>
     </div>

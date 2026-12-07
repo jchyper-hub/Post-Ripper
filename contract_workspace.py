@@ -19,6 +19,7 @@ from ecm_budget_update import EcmProofReader, execute_ecm_batch, prepare_ecm_bat
 from ecm_review import capture_ecm_review
 from payment_setup import (INSURANCE, PAYMENT_OPERATIONS, check_other_attempt, execute_payment, in_proved_scope, inspect_payment,
                            FRESH_CONTRACT_FIELDS, matching_headers, payment_lock, payment_plan, preview_payment, verify_core)
+from payroll_advice import excel_workbook, export_pdf, lease_advice, workbook_digest
 
 
 def text(value):
@@ -113,6 +114,7 @@ class ContractWorkspace:
         self._record = self._sources = self._review = self._core_review = None
         self._payment_review = self._payment_plan = None
         self._ecm_review = self._ecm_update = self._ecm_plan = None
+        self._payroll_review = self._payroll_input = None
         self._lease_resume = self._lease_confirmed = None
         self._verified_payments = {}
 
@@ -133,7 +135,8 @@ class ContractWorkspace:
                     "coreResult": deepcopy(self._core_result), "notice": self._notice,
                     "leaseConfirmed": self._lease_confirmed, "verifiedPayments": list(self._verified_payments),
                     "paymentsEnabled": self.payments_enabled, "paymentReview": deepcopy(self._payment_review),
-                    "ecmReview": deepcopy(self._ecm_review), "ecmUpdate": deepcopy(self._ecm_update)}
+                    "ecmReview": deepcopy(self._ecm_review), "ecmUpdate": deepcopy(self._ecm_update),
+                    "payrollReview": deepcopy(self._payroll_review)}
 
     def _start(self, action):
         if not self._operation.acquire(blocking=False):
@@ -487,9 +490,17 @@ class ContractWorkspace:
                             result["error"] = (coverage["message"] if coverage else "Catch-e did not verify the final billing date.")
                             if (coverage and coverage["state"] == "adjustment" and self._record
                                     and in_billing_count_scope(current) and coverage["count"] == coverage["savedCount"] + 1):
+                                correction = preview_billing_count(reader, current, self._core_journal)
                                 self._refresh_core_record(current, lease_confirmed=False)
                                 self._record["inputs"]["financeReference"] = prepared["options"]["finance_reference"]
-                                self._notice = "Review setup to approve the revised billing count."
+                                self._core_review = {**prepared, "resumeSnapshot": current, "leaseBinding": current.lease_binding,
+                                                     "billingCorrection": correction, "billingCheck": coverage}
+                                self._review = {**review, "id": uuid4().hex, "sourceVersion": self._record["sourceVersion"],
+                                                "coreResuming": True, "billingCorrection": coverage}
+                                result["state"] = "Billing increase ready for approval"
+                                result.pop("error", None)
+                                self._notice = None
+                                return {"ok": True}
                             else:
                                 self._clear_contract()
                                 self._notice = None
@@ -649,6 +660,7 @@ class ContractWorkspace:
                         or record["sourceVersion"] != update["sourceVersion"]):
                     raise APIError("Prepare a fresh Lease budget preview before applying.")
                 self._ecm_update = self._ecm_plan = self._ecm_review = None
+                self._payroll_review = self._payroll_input = None
             verified = execute_ecm_batch(reader, batch, batch.approval, self._ecm_journal)
             try:
                 contract = reader.entity("contract", record["id"])
@@ -676,6 +688,62 @@ class ContractWorkspace:
         finally:
             self._finish()
 
+    def review_payroll(self, contract_id, source_version, choose_input):
+        self._start("review_payroll")
+        try:
+            with self._lock:
+                record, reader = self._record, self.reader
+                if (not reader or not record or
+                        (record["id"], record["sourceVersion"]) != (contract_id, source_version)):
+                    raise APIError("Load the selected contract before preparing payroll advice.")
+            source = choose_input()
+            if source is None:
+                return {"ok": True}
+            with self._lock:
+                self._payroll_review = self._payroll_input = None
+            digest = workbook_digest(source)
+            workbook = excel_workbook(source)
+            if workbook_digest(source) != digest:
+                raise APIError("The workbook changed while being read. Save it and select it again.")
+            contract = reader.entity("contract", contract_id)
+            advices = lease_advice(reader, contract, self._linked_quote(reader, contract), workbook)
+            with self._lock:
+                if self.reader is not reader or self._record is not record:
+                    raise APIError("The selected contract changed during payroll review.")
+                self._payroll_input = (source, digest, workbook)
+                self._payroll_review = {"id": uuid4().hex, "sourceVersion": source_version,
+                                        "filename": source.name, "advices": advices}
+            return {"ok": True}
+        except (APIError, OSError) as error:
+            return {"ok": False, "error": str(error) if isinstance(error, APIError) else "Could not read the selected workbook."}
+        finally:
+            self._finish()
+
+    def save_payroll_pdf(self, review_id, year, choose_output):
+        self._start("save_payroll_pdf")
+        try:
+            with self._lock:
+                review, record, reader = self._payroll_review, self._record, self.reader
+                if (not review or not record or not reader or review["id"] != review_id or
+                        review["sourceVersion"] != record["sourceVersion"]):
+                    raise APIError("Review payroll deductions for this contract before saving a PDF.")
+                advice = next((entry for entry in review["advices"] if entry["year"] == year), None)
+                if advice is None:
+                    raise APIError("Choose a reviewed FBT year.")
+                source, digest, workbook = self._payroll_input
+            contract_id = record["id"]
+            destination = choose_output(f"{contract_id} Payroll Advice {year - 1}-{year}.pdf")
+            if destination is None:
+                return {"ok": True}
+            contract = reader.entity("contract", contract_id)
+            if lease_advice(reader, contract, self._linked_quote(reader, contract), workbook) != review["advices"]:
+                raise APIError("The saved Lease figures changed. Select the workbook again to refresh both advices.")
+            return {"ok": True, "notice": "Saved " + export_pdf(source, digest, advice, destination)}
+        except (APIError, OSError) as error:
+            return {"ok": False, "error": str(error) if isinstance(error, APIError) else "Could not save the PDF to the selected folder."}
+        finally:
+            self._finish()
+
     def review_payment(self, contract_id, source_version, operation):
         self._start("review_payment")
         try:
@@ -690,7 +758,7 @@ class ContractWorkspace:
                 predecessors = {"management-fee": ("finance",), INSURANCE: ("finance", "management-fee")}
                 required = {kind: self._verified_payments.get(kind) for kind in predecessors.get(operation, ())}
                 if operation == INSURANCE and record["insuranceFollowUp"] != "provider-arranged":
-                    raise APIError("Review the linked quote for Provider-arranged provider cover.")
+                    raise APIError("Review the linked quote for provider-arranged cover.")
                 if not all(required.values()):
                     raise APIError("Verify " + " and ".join(PAYMENT_OPERATIONS[kind][0] for kind in required)
                                    + " before reviewing " + PAYMENT_OPERATIONS[operation][0] + ".")

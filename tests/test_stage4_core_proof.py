@@ -351,11 +351,11 @@ class DesktopPilotTests(unittest.TestCase):
         self.reader.periodic_count = 4
         with patch("core_setup.PROVED_BILLING_COUNT", {("fortnightly", 2, "19")}):
             first_review = self.review()
-            self.assertFalse(self.workspace.apply_setup(first_review["id"])["ok"])
+            self.assertTrue(self.workspace.apply_setup(first_review["id"])["ok"])
             result = self.workspace.snapshot()["coreResult"]
-            self.assertEqual(result["state"], "Billing needs review")
+            self.assertEqual(result["state"], "Billing increase ready for approval")
             self.assertEqual(self.reader.sent, ["status", "billing"])
-            correction = self.review()
+            correction = self.workspace.snapshot()["review"]
             self.assertEqual(correction["billingCorrection"]["count"], 5)
             self.assertFalse(self.workspace.apply_setup(first_review["id"])["ok"])
             self.assertTrue(self.workspace.apply_setup(correction["id"])["ok"])
@@ -372,8 +372,8 @@ class DesktopPilotTests(unittest.TestCase):
         self.reader.periodic_count = 4
         self.reader.bad_final_budget = True
         with patch("core_setup.PROVED_BILLING_COUNT", {("fortnightly", 2, "19")}):
-            self.assertFalse(self.workspace.apply_setup(self.review()["id"])["ok"])
-            self.assertFalse(self.workspace.apply_setup(self.review()["id"])["ok"])
+            self.assertTrue(self.workspace.apply_setup(self.review()["id"])["ok"])
+            self.assertFalse(self.workspace.apply_setup(self.workspace.snapshot()["review"]["id"])["ok"])
         result = self.workspace.snapshot()["coreResult"]
         self.assertEqual(result["state"], "Core setup stopped")
         self.assertIn("FIN billing budget dates", result["error"])

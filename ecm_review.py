@@ -171,13 +171,19 @@ def build_ecm_review(contract, quote, billing, finance, contributions, clearings
     flags = (quote.get("ecm_flag"), contract.get("ecm_flag"))
     benefit, treatment = contract.get("fbt_benefit_type"), contract.get("fbt_treatment_type")
     quote_matches = (quote.get("fbt_benefit_type"), quote.get("fbt_treatment_type")) == (benefit, treatment)
+    ev_exempt = treatment == "ev-exempt-reportable"
     years = {year: {**annual_fbt_check(year, fbt), "periods": [], "notes": []}
              for year, fbt in fbt_by_year.items()}
     issues, updates = [], []
     result = {"pairStatus": None, "issues": issues, "years": list(years.values()), "dateSource": None,
-              "gstFlag": gst_flag, "updates": updates, "payrollVerified": False, "billingPeriods": []}
-    if quote_matches and ((benefit == "exempt" and treatment == "ev-exempt-reportable")
-                          or (benefit in ("statutory", "operating", "exempt") and treatment == "standard" and flags == ("no", "no"))):
+              "gstFlag": gst_flag, "updates": updates, "payrollVerified": False, "billingPeriods": [], "evExempt": ev_exempt}
+    if ev_exempt:
+        if quote.get("fbt_treatment_type") != treatment:
+            issues.append("The linked quote and contract have different FBT treatments. Confirm the classification in Catch-e.")
+        for year in result["years"]:
+            year["shortfalls"] = []
+        return {**result, "status": "FBT-exempt EV · no ECM required"}
+    if quote_matches and benefit in ("statutory", "operating", "exempt") and treatment == "standard" and flags == ("no", "no"):
         return {**result, "status": "ECM not indicated"}
     if not quote_matches or flags != ("yes", "yes") or treatment != "standard" or benefit != "statutory":
         issues.append("This quote and contract do not establish the statutory ECM configuration for an estimate.")
@@ -278,7 +284,9 @@ def capture_ecm_review(reader, contract, quote, *, as_of=None):
             issues.append(f"FBT year ending {year}: {error}")
     billing, finance, contributions, clearings = {}, [], [], []
     payroll, gst_flag = None, None
-    if (contract.get("ecm_flag"), quote.get("ecm_flag")) == ("yes", "yes") and contract.get("fbt_benefit_type") == "statutory":
+    if ((contract.get("ecm_flag"), quote.get("ecm_flag")) == ("yes", "yes")
+            and contract.get("fbt_benefit_type") == "statutory"
+            and contract.get("fbt_treatment_type") == quote.get("fbt_treatment_type") == "standard"):
         try:
             payroll = reader.pay_run_dates(contract_id)
         except APIError as error:

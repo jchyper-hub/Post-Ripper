@@ -32,8 +32,10 @@ def allows_resource(uri, method):
 
 
 class DesktopBridge:
-    def __init__(self, workspace):
+    def __init__(self, workspace, choose_workbook=None, choose_pdf=None):
         self.workspace = workspace
+        self.choose_workbook = choose_workbook
+        self.choose_pdf = choose_pdf
 
     def decode(self, source, message):
         if not allows_page(source) or not isinstance(message, str) or len(message) > 16384:
@@ -52,12 +54,17 @@ class DesktopBridge:
             return request if set(request) == base | {"theme"} and request["theme"] in ("light", "dark") else None
         if operation == "load_contract":
             return request if set(request) == base | {"contractId"} and isinstance(request["contractId"], str) and len(request["contractId"]) <= 10 else None
+        if operation == "save_payroll_pdf":
+            year, review_id = request.get("year"), request.get("reviewId")
+            return request if (self.choose_pdf and set(request) == base | {"reviewId", "year"}
+                               and type(year) is int and 1000 <= year <= 9999
+                               and isinstance(review_id, str) and re.fullmatch(r"[0-9a-f]{32}", review_id)) else None
         if operation in ("apply_setup", "apply_payment", "apply_ecm_update"):
             review_id = request.get("reviewId")
             enabled = self.workspace.core_enabled if operation == "apply_setup" else self.workspace.payments_enabled
             return request if (enabled and set(request) == base | {"reviewId"}
                                and isinstance(review_id, str) and re.fullmatch(r"[0-9a-f]{32}", review_id)) else None
-        if operation in ("confirm_lease", "review_payment", "review_ecm", "preview_ecm_update"):
+        if operation in ("confirm_lease", "review_payment", "review_ecm", "preview_ecm_update", "review_payroll"):
             contract_id, version, kind = request.get("contractId"), request.get("sourceVersion"), request.get("kind")
             expected = base | {"contractId", "sourceVersion"}
             if operation == "review_payment":
@@ -68,10 +75,11 @@ class DesktopBridge:
                         or request.get("scope") not in ECM_SCOPES
                         or any(type(request.get(key)) is not bool for key in ("leaseConfirmed", "payrollConfirmed"))):
                     return None
-            return request if ((operation == "review_ecm" or self.workspace.payments_enabled)
+            return request if ((operation in ("review_ecm", "review_payroll") or self.workspace.payments_enabled)
                                and set(request) == expected
                                and isinstance(contract_id, str) and re.fullmatch(r"[1-9][0-9]{0,9}", contract_id)
                                and type(version) is int and 1 <= version <= 2**53 - 1
+                               and (operation != "review_payroll" or self.choose_workbook)
                                and (operation != "review_payment" or isinstance(kind, str) and kind in PAYMENT_OPERATIONS)) else None
         if operation in ("invalidate_review", "review_setup"):
             version = request.get("sourceVersion")
@@ -122,6 +130,10 @@ class DesktopBridge:
             reply.update(self.workspace.review_payment(request["contractId"], request["sourceVersion"], request["kind"]))
         elif operation == "review_ecm":
             reply.update(self.workspace.review_ecm(request["contractId"], request["sourceVersion"]))
+        elif operation == "review_payroll":
+            reply.update(self.workspace.review_payroll(request["contractId"], request["sourceVersion"], self.choose_workbook))
+        elif operation == "save_payroll_pdf":
+            reply.update(self.workspace.save_payroll_pdf(request["reviewId"], request["year"], self.choose_pdf))
         elif operation == "preview_ecm_update":
             reply.update(self.workspace.preview_ecm_update(request["contractId"], request["sourceVersion"], request["period"],
                                                           request["scope"], request["leaseConfirmed"], request["payrollConfirmed"]))
@@ -252,8 +264,17 @@ def run_desktop(store, workspace, *, on_ready=None):
         startup_error(message)
         window.native.Close()
 
+    def choose_workbook():
+        selected = window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Excel workbook (*.xlsx)",))
+        return Path(selected[0]) if selected else None
+
+    def choose_pdf(filename):
+        selected = window.create_file_dialog(webview.FileDialog.SAVE, save_filename=filename,
+                                             file_types=("PDF document (*.pdf)",))
+        return Path(selected[0]) if selected else None
+
     def prepare():
-        configure_content(window.native, assets, DesktopBridge(workspace), fail)
+        configure_content(window.native, assets, DesktopBridge(workspace, choose_workbook, choose_pdf), fail)
         if on_ready:
             on_ready(window)
 
