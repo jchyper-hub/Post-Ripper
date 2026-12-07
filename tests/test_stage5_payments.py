@@ -120,7 +120,8 @@ class PaymentSample(PaymentReader):
             self.read_pages.append(int(query["page"]))
             result = "fm_contract_payment_schedules", self.schedules[query["contract_payment_structure_id"]]
         elif path == "/fm/contract/budgets":
-            rows = self.rows[query["posting_class_code"]]
+            code = query.get("posting_class_code")
+            rows = self.rows[code] if code else [row for rows in self.rows.values() for row in rows]
             if "billing_period" in query:
                 rows = [row for row in rows if row["billing_period"] == int(query["billing_period"])]
             result = "fm_contract_budgets", rows
@@ -132,11 +133,12 @@ class PaymentSample(PaymentReader):
             raise AssertionError(path)
         key, rows = result
         page = int(query["page"])
+        size = int(query["page_size"])
         total = len(rows)
-        page_rows = rows[25*(page-1):25*page]
-        if self.fail == "short page" and path.endswith("payment-schedules") and page == 2:
+        page_rows = rows[size*(page-1):size*page]
+        if self.fail == "short page" and path.endswith("payment-schedules") and page == min(2, (total+size-1)//size):
             page_rows = page_rows[:-1]
-        return SampleResponse({"_embedded": {key: page_rows}, "total_items": total, "page_count": (total+24)//25,
+        return SampleResponse({"_embedded": {key: page_rows}, "total_items": total, "page_count": (total+size-1)//size,
                                "page": page if total else 0})
 
     def create(self, body):
@@ -206,6 +208,27 @@ class PaymentsTest(unittest.TestCase):
     def apply(self, plan):
         return execute_payment(self.reader, plan, plan.approval, self.journal, controlled=True)
 
+    def test_rate_limited_finance_preflight_leaves_no_create_attempt(self):
+        plan = self.plan()
+        with patch.object(self.reader, "capture_payments", side_effect=APIError("Rate limited", 429)):
+            with self.assertRaisesRegex(APIError, "did not submit a Finance schedule"):
+                self.apply(plan)
+        self.assertFalse(journal_path(self.journal, plan).exists())
+        self.assertEqual(self.reader.posts, [])
+
+    def test_rate_limited_fee_readback_recovers_existing_schedule(self):
+        before = self.reader.capture_payments("management-fee")
+        plan = payment_plan(self.reader, before, "management-fee")
+        with patch.object(self.reader, "capture_payments", side_effect=[before, APIError("Rate limited", 429)]):
+            with self.assertRaisesRegex(APIError, "created Management Fee arrangement"):
+                self.apply(plan)
+        marker = json.loads(journal_path(self.journal, plan).read_text(encoding="utf-8"))
+        self.assertEqual((marker["state"], marker["structureId"]), ("reconciliation_required", "800"))
+        current = self.reader.capture_payments("management-fee")
+        result = inspect_payment(self.reader, plan, current, self.journal)
+        self.assertEqual((result["state"], result["actual"]), ("recovered", 48))
+        self.assertEqual(len(self.reader.posts), 1)
+
     def test_both_types_exact_payloads_complete_native_readback_and_inclusive_variance(self):
         finance = self.plan()
         self.assertEqual(json.loads(payment_body(finance)), [{
@@ -216,7 +239,7 @@ class PaymentsTest(unittest.TestCase):
         self.assertEqual((result["total"], result["deferred"], result["actual"]), (48, 1, 47))
         self.assertEqual((result["net"], result["gst"]), ("9,404.70", "940.47"))
         self.assertEqual((result["variance"]["difference"], result["variance"]["preferred"]), ("+1.00", True))
-        self.assertEqual(self.reader.read_pages, [1, 2])
+        self.assertEqual(self.reader.read_pages, [1])
         self.assertEqual((result["finalDue"], result["finalDueSource"]), ("2030-11-20", "generated schedule"))
         fee = self.plan("management-fee")
         self.assertEqual(fee.payload, {"contract_id": "123", "payment_type": "management-fee", "supplier_id": "800003",
@@ -226,7 +249,7 @@ class PaymentsTest(unittest.TestCase):
         self.assertEqual((fee_result["total"], fee_result["deferred"], fee_result["actual"]), (48, 0, 48))
         self.assertEqual((fee_result["net"], fee_result["gst"]), ("1,440.00", "144.00"))
         self.assertEqual((fee_result["variance"]["difference"], fee_result["variance"]["preferred"]), ("-1.00", True))
-        self.assertEqual(self.reader.read_pages, [1, 2, 1, 2])
+        self.assertEqual(self.reader.read_pages, [1, 1])
         with self.assertRaisesRegex(APIError, "changed after approval"):
             self.apply(finance)
         reloaded = self.reader.capture_payments("finance")

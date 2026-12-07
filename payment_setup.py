@@ -209,7 +209,8 @@ class PaymentReader(ProofReader):
             if insurer:
                 selected["insurer"] = fields(self.entity("supplier", insurer),
                                              ("supplier_id", "supplier_code", "supplier_type", "status"))
-        budgets = {code: sorted((fields(row, BUDGET_FIELDS) for row in self.budgets(target, code)),
+        page_size = 25 if operation == INSURANCE else 100
+        budgets = {code: sorted((fields(row, BUDGET_FIELDS) for row in self.budgets(target, code, page_size=page_size)),
                                 key=lambda row: str(row["id"])) for code in budget_codes}
         arrangements = sorted((fields(row, HEADER_FIELDS) for row in self.arrangements(target)),
                               key=lambda row: str(row["contract_payment_structure_id"]))
@@ -434,9 +435,10 @@ def read_payment(reader, plan, after, structure_id=None):
     if any(detail.get(key) != value for key, value in header.items() if key != "final_payment_due"):
         raise APIError("The payment arrangement list and detail disagree. Reconcile the result.")
     expected = plan.expected
-    schedule = sorted(reader.schedule(found), key=lambda row: (str(row.get("payment_period_no")).zfill(4),
-                                                               str(row.get("payment_period_item_no")), str(row.get("posting_class_id"))))
     insurance = plan.operation == INSURANCE
+    page_size = 25 if insurance else 100
+    schedule = sorted(reader.schedule(found, page_size=page_size), key=lambda row: (str(row.get("payment_period_no")).zfill(4),
+                                                               str(row.get("payment_period_item_no")), str(row.get("posting_class_id"))))
     matches_schedule = (insurance_schedule_matches(detail, schedule, expected) if insurance else
                         arrangement_matches(detail, schedule, expected,
                                             schedule_complete(schedule, expected["classId"], expected["actual"])))
@@ -574,7 +576,14 @@ def execute_payment(reader, plan, approved, directory, *, controlled=False):
     if not controlled and not in_proved_scope(plan):
         raise APIError("This payment configuration still requires a controlled Catch-e proof.")
     with payment_lock(directory, plan):
-        current = reader.capture_payments(plan.operation)
+        try:
+            current = reader.capture_payments(plan.operation)
+        except APIError as error:
+            if error.status != 429:
+                raise
+            name = PAYMENT_OPERATIONS[plan.operation][0]
+            raise APIError(f"Catch-e paused the preflight. PR did not submit a {name} schedule. "
+                           f"Review {name} after the cooldown.", 429) from None
         fresh = payment_plan(reader, current, plan.operation)
         if fresh.approval != plan.approval:
             raise APIError("Catch-e payment sources or arrangements changed after approval. Review them again.")
@@ -607,6 +616,10 @@ def execute_payment(reader, plan, approved, directory, *, controlled=False):
             if isinstance(error, PaymentValidationError):
                 marker["validationIssues"] = error.issues
             record_result(path, marker)
+            if error.status == 429 and marker.get("structureId"):
+                name = PAYMENT_OPERATIONS[plan.operation][0]
+                raise APIError(f"Catch-e created {name} arrangement {marker['structureId']}. "
+                               f"Verification paused. Use Review {name} after the cooldown to verify the existing schedule.", 429) from None
             raise
         record_result(path, {**marker, "state": "verified"})
         return {**result, **receipt, "state": "verified"}

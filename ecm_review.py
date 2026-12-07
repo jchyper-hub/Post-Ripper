@@ -263,7 +263,7 @@ def scoped_ecm_updates(review, period, scope):
     return targets, [update for update in review["updates"] if update["period"] in selected_periods]
 
 
-def capture_ecm_review(reader, contract, quote, *, as_of=None):
+def capture_ecm_review(reader, contract, quote, *, as_of=None, lease_snapshot=None):
     contract_id = record_id(contract.get("contract_id"))
     start, end = (calendar_date(contract.get(key)) for key in ("contract_start", "contract_end"))
     if not contract_id or not start or not end or end < start or not 1000 <= fbt_year_ending(start) <= fbt_year_ending(end) <= 9999:
@@ -304,8 +304,12 @@ def capture_ecm_review(reader, contract, quote, *, as_of=None):
                 raise
             issues.append(f"Employer ECM setting: {error}")
         try:
-            billing = reader.billing(contract_id)
-            finance, contributions, clearings = (reader.budgets(contract_id, code) for code in ("FIN", *reader.ECM_CLASSES))
+            if lease_snapshot is None:
+                billing = reader.billing(contract_id)
+                finance, contributions, clearings = (reader.budgets(contract_id, code) for code in ("FIN", *reader.ECM_CLASSES))
+            else:
+                billing = lease_snapshot["billing"]
+                finance, contributions, clearings = (lease_snapshot["budgets"][code] for code in ("FIN", *reader.ECM_CLASSES))
             if billing != reader.billing(contract_id):
                 raise APIError("Billing changed during the review. Refresh the ECM review.")
         except IdentityError:

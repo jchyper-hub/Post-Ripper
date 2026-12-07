@@ -109,12 +109,13 @@ class CatchEClient:
         contract_id = bool(re.fullmatch(r"[1-9][0-9]{0,9}", query.get("contract_id", "")))
         if parts.path == "/fm/contract/billing/status":
             return contract_id and set(query) == {"contract_id"}
-        if query.get("page_size") != "25" or not re.fullmatch(r"[1-9][0-9]{0,2}", query.get("page", "")):
+        page_size = query.get("page_size")
+        if page_size not in ("25", "100") or not re.fullmatch(r"[1-9][0-9]{0,2}", query.get("page", "")):
             return False
         page = int(query["page"])
         filters = set(query) - {"page", "page_size"}
         if parts.path == "/fm/contract/payment-structures":
-            return contract_id and filters == {"contract_id", "status_flag"} and query["status_flag"] in ("active", "inactive") and page <= 100
+            return page_size == "25" and contract_id and filters == {"contract_id", "status_flag"} and query["status_flag"] in ("active", "inactive") and page <= 100
         if parts.path == "/fm/contract/payment-schedules":
             return (filters == {"contract_payment_structure_id"} and page <= 20
                     and bool(re.fullmatch(r"[1-9][0-9]{0,9}", query["contract_payment_structure_id"])))
@@ -126,7 +127,10 @@ class CatchEClient:
                           and bool(re.fullmatch(r"[1-9][0-9]{0,2}", query["billing_period"])) and page == 1)
             invoice_period = (filters == {"contract_id", "billing_period"}
                               and bool(re.fullmatch(r"[1-9][0-9]{0,2}", query["billing_period"])))
-            return contract_id and page <= 20 and (standard or ecm_period or invoice_period)
+            return contract_id and page <= 20 and (
+                standard or (page_size == "25" and (ecm_period or invoice_period)))
+        if page_size != "25":
+            return False
         if parts.path == "/fm/suppliers":
             return filters == {"supplier_code", "status"} and query["supplier_code"] == "INTERNAL" and query["status"] == "active" and page == 1
         if parts.path == "/gl/posting-maps":
@@ -274,15 +278,15 @@ class CatchEClient:
             raise APIError("An arrangement appears under both statuses. Reload the contract.")
         return results
 
-    def schedule(self, structure_id):
+    def schedule(self, structure_id, *, page_size=25):
         rows = self._collection("/fm/contract/payment-schedules", ("contract_payment_schedules", "fm_contract_payment_schedules"),
                                 {"contract_payment_structure_id": identifier(structure_id)},
-                                ("payment_period_no", "payment_period_item_no", "posting_class_id"), 20)
+                                ("payment_period_no", "payment_period_item_no", "posting_class_id"), 20, page_size=page_size)
         if any(str(row.get("contract_payment_structure_id")) != structure_id for row in rows):
             raise APIError("A schedule does not belong to the selected payment arrangement.")
         return rows
 
-    def budgets(self, contract_id, code, *, period=None):
+    def budgets(self, contract_id, code, *, period=None, page_size=25):
         filters = {"contract_id": identifier(contract_id)}
         if code is not None:
             filters["posting_class_code"] = code
@@ -293,7 +297,7 @@ class CatchEClient:
         elif code is None:
             raise APIError("Select a billing period to read its Lease budget.")
         rows = self._collection("/fm/contract/budgets", ("contract_budgets", "fm_contract_budgets"),
-                                filters, ("id",), 1 if period is not None and code is not None else 20)
+                                filters, ("id",), 1 if period is not None and code is not None else 20, page_size=page_size)
         if any(str(row.get("contract_id")) != contract_id or (code is not None and row.get("posting_class_code") != code)
                or (period is not None and row.get("billing_period") != period) for row in rows):
             raise APIError("A budget row does not match the selected contract and posting class.")
@@ -316,20 +320,20 @@ class CatchEClient:
         return matches[0]
 
     @staticmethod
-    def _page_rows(result, keys):
+    def _page_rows(result, keys, page_size=25):
         embedded = result.get("_embedded")
         matches = [embedded[key] for key in keys if key in embedded] if isinstance(embedded, dict) else []
-        if (len(matches) != 1 or not isinstance(matches[0], list) or len(matches[0]) > 25
+        if (len(matches) != 1 or not isinstance(matches[0], list) or len(matches[0]) > page_size
                 or any(not isinstance(row, dict) for row in matches[0])):
             raise APIError("The Catch-e collection is unrecognized; it was not treated as empty.")
         return matches[0]
 
-    def _collection(self, path, keys, filters, id_fields, max_pages):
+    def _collection(self, path, keys, filters, id_fields, max_pages, *, page_size=25):
         results, seen, expected = [], set(), None
         for page in range(1, max_pages + 1):
-            query = urlencode({**filters, "page_size": 25, "page": page})
+            query = urlencode({**filters, "page_size": page_size, "page": page})
             result = self._request("GET", path + "?" + query)
-            rows = self._page_rows(result, keys)
+            rows = self._page_rows(result, keys, page_size)
             total, count = result.get("total_items"), result.get("page_count")
             returned_page = result.get("page")
             # Catch-e reports page zero for a verified empty collection.
@@ -337,7 +341,7 @@ class CatchEClient:
             if (type(total) is not int or type(count) is not int or not 0 <= count <= max_pages or total < 0
                     or type(returned_page) is not int or (returned_page != page and not empty_page)
                     or (total == 0 and (count > 1 or rows))
-                    or (total > 0 and (count == 0 or not rows)) or total > count * 25
+                    or (total > 0 and (count == 0 or not rows)) or total > count * page_size
                     or (expected is not None and expected != (total, count))):
                 raise APIError("Catch-e collection pages could not be verified. Reload the contract.")
             expected = total, count

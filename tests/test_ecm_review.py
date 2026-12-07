@@ -29,6 +29,7 @@ class EcmSample(PaymentSample):
         self.unavailable_year = None
         self.payroll = None
         self.ecm_updates = []
+        self.budget_requests = []
         super().__init__(profile)
         settings = dict(ecm_flag="yes", fbt_benefit_type="statutory", fbt_treatment_type="standard", fbt_value=60000)
         self.contract.update(settings)
@@ -53,6 +54,9 @@ class EcmSample(PaymentSample):
     def respond(self, client, request, *, timeout):
         url = urlsplit(request.full_url)
         query = parse_qs(url.query)
+        if url.path == "/fm/contract/budgets":
+            self.budget_requests.append((query.get("posting_class_code", [None])[0],
+                                         query.get("billing_period", [None])[0], query["page"][0]))
         if url.path == "/fm/clients/345":
             return SampleResponse({"client_id": "345", "name": "Synthetic", "gst_on_ecm_flag": "yes"})
         if url.path == "/fm/contracts/123" and query.get("embed") == ["fbt"]:
@@ -194,9 +198,15 @@ class EcmReviewTest(unittest.TestCase):
         self.reader.add_provider_sources()
         with patch("ecm_budget_update.known_status_account", return_value=True), TemporaryDirectory() as directory:
             batch = prepare_ecm_batch(self.reader, 7, "year", billing_dates_confirmed=True)
+            self.assertEqual(self.reader.fbt_requests, list(range(2027, 2032)))
+            for code in ("FIN", *self.reader.ECM_CLASSES):
+                self.assertEqual([page for key, period, page in self.reader.budget_requests if key == code and not period],
+                                 ["1", "2", "3", "4", "5"])
             self.assertEqual(batch.preview()["last"]["period"], 8)
             self.assertTrue(all(plan.payload["update_single_period"] == "yes" for plan in batch.plans))
             self.assertEqual(execute_ecm_batch(self.reader, batch, batch.approval, Path(directory)), [7, 8])
+            self.assertEqual([entry for entry in self.reader.budget_requests if entry[1]],
+                             [(None, "7", "1"), (None, "7", "1"), (None, "8", "1"), (None, "8", "1")])
             self.assertEqual(self.reader.ecm_updates, [7, 8])
             self.assertEqual(self.reader.rows["ECM"][8]["amount_net"], 0)
             next_batch = prepare_ecm_batch(self.reader, 9, "period", billing_dates_confirmed=True)
