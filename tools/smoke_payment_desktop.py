@@ -16,7 +16,7 @@ from app import APP_PAGE, run_desktop
 from app_settings import SettingsStore
 from contract_workspace import ContractWorkspace
 from test_ecm_review import EcmReviewDate, EcmSample
-from test_stage5_payments import PROFILE, PROVED_SAMPLE
+from test_stage5_payments import PROFILE, PAYMENT_CONFIG_SAMPLE
 
 
 SCRIPT = r"""(() => {
@@ -82,7 +82,7 @@ SCRIPT = r"""(() => {
     test.step = 11;
   } else if (test.step === 11 && title === 'Comprehensive Insurance' && !el('payment-apply').hidden) {
     el('payment-apply').click();
-    test.insuranceDialog = el('payment-approval').open && el('payment-approval-payee').textContent === 'Example Insurance · 800272' &&
+    test.insuranceDialog = el('payment-approval').open && el('payment-approval-payee').textContent === 'Insurance provider · 800272' &&
       el('payment-approval-first').textContent === '05 Dec 2026' && el('payment-approval-final').textContent === '01 Nov 2030' &&
       el('payment-approval-amounts').textContent.includes('Total each payment$321.00$30.30');
     el('payment-confirm').click();
@@ -152,7 +152,7 @@ def main():
         stack.enter_context(patch("payment_setup.known_status_account", lambda profile: profile == PROFILE))
         stack.enter_context(patch("contract_workspace.known_status_account", lambda profile: profile == PROFILE))
         stack.enter_context(patch("ecm_budget_update.known_status_account", lambda profile: profile == PROFILE))
-        stack.enter_context(patch("payment_setup.PROVED_CONFIGURATIONS", PROVED_SAMPLE))
+        stack.enter_context(patch("payment_setup.PAYMENT_CREATION_CONFIGURATIONS", PAYMENT_CONFIG_SAMPLE))
         directory = stack.enter_context(TemporaryDirectory(prefix="pr-payments-smoke-"))
         store = SettingsStore(directory)
         if dark:

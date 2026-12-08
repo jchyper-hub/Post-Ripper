@@ -264,7 +264,7 @@
     const lines = table.createTBody();
     for (const line of schedule) {
       const row = lines.insertRow();
-      const component = insurance ? [insuranceComponents[insuranceClassCodes[line.classId]] || display(line.classId)] : [];
+      const component = insurance ? [insuranceComponents[line.classCode || insuranceClassCodes[line.classId]] || display(line.classId)] : [];
       for (const value of [display(line.period), formatDate(line.date), ...component, line.net ?? 'Unavailable',
                            line.gst ?? 'Unavailable', display(line.status)]) cell(row, value);
     }

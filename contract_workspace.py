@@ -18,8 +18,9 @@ from core_setup import (AFTER_LEASE, BEFORE_LEASE, BILLING_FIELDS, CORE_STEPS, C
 from credentials import CredentialError, load_saved_login
 from ecm_budget_update import EcmProofReader, execute_ecm_batch, prepare_ecm_batch, reconcile_ecm_batch
 from ecm_review import capture_ecm_review
-from payment_setup import (INSURANCE, PAYMENT_OPERATIONS, check_other_attempt, execute_payment, in_proved_scope, inspect_payment,
-                           FRESH_CONTRACT_FIELDS, matching_headers, payment_lock, payment_plan, preview_payment, verify_core)
+from payment_setup import (FRESH_CONTRACT_FIELDS, INSURANCE, PAYMENT_OPERATIONS, check_other_attempt, execute_payment,
+                           in_payment_creation_scope, inspect_payment, matching_headers, payment_lock, payment_plan,
+                           preview_payment, unsupported_payment_term, verify_core)
 from payroll_advice import excel_workbook, export_pdf, lease_advice, workbook_digest
 
 
@@ -782,14 +783,15 @@ class ContractWorkspace:
                     check_other_attempt(plan, self._payment_journal)
             reviewed = {"id": uuid4().hex, "sourceVersion": source_version, "contractId": contract_id,
                         "type": operation, "result": result, "ready": False}
-            supported = in_proved_scope(plan)
+            supported = in_payment_creation_scope(plan)
             if not result:
                 reviewed["ready"] = supported
                 reviewed["proposal"] = preview_payment(plan, current)
                 for key in ("method", "path", "body"):
                     del reviewed["proposal"][key]
                 if not supported:
-                    reviewed["notice"] = "This payment configuration still requires a controlled Catch-e proof."
+                    reviewed["notice"] = (unsupported_payment_term(operation, plan.expected["term"])
+                                          or "This payment configuration still requires a controlled Catch-e proof.")
             with self._lock:
                 if self._record is not record or self.reader is not reader or self._version != version:
                     raise APIError("The selected contract changed during the payment review.")

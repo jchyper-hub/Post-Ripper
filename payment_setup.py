@@ -42,8 +42,10 @@ QUOTE_FIELDS = ("quote_id driver_id client_id posting_map_id supplier_id_financi
 COMMON_KEYS = {"contract_id", "payment_type", "supplier_id", "payment_interval", "due_day", "total_payments", "first_payment_due"}
 TYPE_KEYS = {"finance": {"amounts", "first_payment", "first_gst", "regular_gst", "periods_deferred"},
              "management-fee": {"amounts", "amount_gst"}, INSURANCE: {"amounts", "amount_gst"}}
-# Posting map, posting class, total, deferral, contract deferral, billing cycle, GST method, positive GST.
-PROVED_CONFIGURATIONS = {}
+SUPPORTED_PAYMENT_TERMS = (12, 24, 48, 60)
+# Posting map, posting class, deferral, contract deferral, billing cycle, GST method, positive GST.
+# The public build has no verified account-specific configurations.
+PAYMENT_CREATION_CONFIGURATIONS = {}
 VALIDATION_LABELS = {
     "contract_id": "Contract", "payment_type": "Payment type", "supplier_id": "Payee",
     "payment_interval": "Frequency", "due_day": "Due day", "total_payments": "Total periods",
@@ -408,15 +410,25 @@ def insurance_components_for(contract, quote, class_budget, term, start):
                          zip(net.items(), (premium_gst, levy_gst, Decimal(0), Decimal(0)))}
 
 
-def in_proved_scope(plan):
+def in_payment_creation_scope(plan):
     e = plan.expected
-    if not isinstance(e["billingCycle"], str) or not isinstance(e["gstMethod"], str):
+    if e["term"] not in SUPPORTED_PAYMENT_TERMS:
         return False
-    configuration = (e["postingMap"], e["classId"], e["term"], e["deferral"], e["contractDeferral"], e["billingCycle"],
+    configuration = (e["postingMap"], e["classId"], e["deferral"], e["contractDeferral"], e["billingCycle"],
                      e["gstMethod"], e["regularAmount"][1] > 0)
     if plan.operation == INSURANCE and any(e["components"][code][0] <= 0 for code in ("FSL", "ISD")):
         return False
-    return configuration in PROVED_CONFIGURATIONS.get(plan.operation, ())
+    return configuration == PAYMENT_CREATION_CONFIGURATIONS.get(plan.operation)
+
+
+def unsupported_payment_term(operation, term):
+    term = integer(term, 1)
+    if term is None or term in SUPPORTED_PAYMENT_TERMS:
+        return None
+    allowed = ", ".join(map(str, SUPPORTED_PAYMENT_TERMS[:-1]))
+    payment = PAYMENT_OPERATIONS[operation][0]
+    return (f"{payment} creation is unavailable for this {term}-month lease. "
+            f"Supported terms are {allowed} and {SUPPORTED_PAYMENT_TERMS[-1]} months.")
 
 
 def matching_headers(snapshot, operation):
@@ -464,6 +476,11 @@ def read_payment(reader, plan, after, structure_id=None):
         variance = payment_variance(after.budgets[code], schedule, expected["classId"], expected["actual"])
     if variance is None:
         raise APIError("Complete matching net payment variance could not be verified.")
+    schedule_view = schedule_rows(schedule)
+    if insurance:
+        codes = {class_id: code for code, class_id in INSURANCE_CLASSES.items()}
+        for row in schedule_view:
+            row["classCode"] = codes[row["classId"]]
     return {"type": plan.operation, "structureId": found, "supplier": detail["supplier_id"], "interval": detail["payment_interval"],
             "firstDue": detail["first_payment_due"], "finalDue": schedule[-1]["payment_date"],
             "finalDueSource": "arrangement and schedule" if stated_finals else "generated schedule",
@@ -472,7 +489,7 @@ def read_payment(reader, plan, after, structure_id=None):
             "financeReferenceMatched": reference_matched,
             "net": money_text(payment_net),
             "gst": money_text(sum(money(row["amount_gst"]) for row in schedule)),
-            "variance": variance, "schedule": schedule_rows(schedule)}
+            "variance": variance, "schedule": schedule_view}
 
 
 def insurance_schedule_matches(detail, schedule, expected):
@@ -573,8 +590,9 @@ def check_other_attempt(plan, directory):
 def execute_payment(reader, plan, approved, directory, *, controlled=False):
     if approved != plan.approval:
         raise APIError("The payment request does not match the approved review.")
-    if not controlled and not in_proved_scope(plan):
-        raise APIError("This payment configuration still requires a controlled Catch-e proof.")
+    if not controlled and not in_payment_creation_scope(plan):
+        raise APIError(unsupported_payment_term(plan.operation, plan.expected["term"])
+                       or "This payment configuration still requires a controlled Catch-e proof.")
     with payment_lock(directory, plan):
         try:
             current = reader.capture_payments(plan.operation)

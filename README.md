@@ -24,7 +24,7 @@ py -3.12 -m venv .venv
 
 ## Test and build
 
-The tests and desktop smoke checks use synthetic contracts and a local test transport.
+The tests and desktop smoke checks use synthetic contracts and a local test transport. Payment workflow tests cover 12-, 24-, 48- and 60-month schedules. Finance uses one deferred period. Management Fee and eligible insurance use the full term.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -q
