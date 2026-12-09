@@ -91,7 +91,7 @@ SCRIPT = r"""(() => {
     const view = el('payment-review-values');
     test.insuranceVerified = view.textContent.includes('Net variance +$0.37') &&
       view.textContent.includes('Stamp duty') && view.querySelectorAll('tbody tr').length === 192;
-    test.complete = el('progress-count').textContent === '8 of 8 steps' && el('manual-title').textContent === 'Payments complete';
+    test.complete = el('progress-count').textContent === '8 of 8 steps' && el('manual-title').textContent === 'Payment schedules verified';
     el('review-ecm').click();
     test.step = 13;
   } else if (test.step === 13 && !el('review-ecm').disabled) {

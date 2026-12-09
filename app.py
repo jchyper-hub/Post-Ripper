@@ -285,13 +285,17 @@ def run_desktop(store, workspace, *, on_ready=None):
 
 
 def main(*, core_enabled=False, payments_enabled=False):
+    from catch_e_metrics import configure_api_metrics
     parser = argparse.ArgumentParser(description="Post Ripper contract setup.")
     parser.add_argument("--profile", type=Path, help="Optional non-secret connection profile.")
+    parser.add_argument("--api-metrics", type=Path, help="Append API workflow metrics to a JSON Lines file.")
     arguments = parser.parse_args()
     try:
+        if arguments.api_metrics:
+            configure_api_metrics(arguments.api_metrics)
         store = SettingsStore()
         profile = read_profile(arguments.profile) if arguments.profile else None
-    except SettingsError as error:
+    except (SettingsError, OSError) as error:
         startup_error(str(error))
         return 1
     return run_desktop(store, ContractWorkspace(store, profile=profile, core_enabled=core_enabled,

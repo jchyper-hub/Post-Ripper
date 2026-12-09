@@ -8,7 +8,7 @@ Use the billing period and scope controls to inspect one billing, the rest of it
 
 ## Prepare Payroll Advice
 
-Generate and populate one Catch-e Payroll Advice workbook, then load the same contract in Post Ripper and select the saved `.xlsx` file under **Payroll Advice**. The app checks the saved Lease billing and ECM figures, then shows an advice for each of the first two FBT years with billings. The second advice starts with the first saved billing in April or later. An EV marked **EV Exempt Reportable** has zero ECM.
+Generate and populate one Catch-e Payroll Advice workbook, then load the same contract in Post Ripper and select the saved `.xlsx` file under **Payroll Advice**. The app checks saved amounts for every Lease billing and the saved FBT result for each applicable year before the final year. It shows an advice for each of the first two FBT years with billings. Where amounts change, the PDF includes a dated schedule. The second advice starts with the first saved billing in April or later. An EV marked **EV Exempt Reportable** has zero ECM.
 
 The review shows the pre-tax deduction including the uploaded Luxury Car Charge, post-tax ECM, total deductions and the separate Lease invoice amount. Save a PDF for each reviewed year. This workflow requires desktop Microsoft Excel on Windows, opens the source workbook read-only, and applies to initial deductions before billing begins.
 
@@ -36,3 +36,13 @@ node --check frontend/app.js
 ```
 
 The build outputs `output\post-ripper\Post Ripper\Post Ripper.exe`. Open it with `Start Post Ripper.cmd`.
+
+## API diagnostics
+
+To capture request counts, response status, elapsed time and cooldowns, start the app from source with a metrics file.
+
+```powershell
+.\.venv\Scripts\python.exe -B app.py --api-metrics "$env:TEMP\post-ripper-api.jsonl"
+```
+
+The countdown follows Catch-e's rate-limit response. A repository update does not change an active cooldown.

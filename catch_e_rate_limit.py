@@ -10,6 +10,8 @@ from threading import Lock
 from time import monotonic, sleep, time
 from urllib.error import HTTPError
 
+from catch_e_metrics import record_request, record_wait
+
 _minimum_interval = ContextVar("catch_e_minimum_interval", default=0)
 
 
@@ -70,12 +72,18 @@ class CatchERateLimiter:
                 delay = max(self.last_request + interval, self.cooldown_until) - now
                 if deadline is not None and now + max(0, delay) >= deadline:
                     if delay > 0 and self.cooldown_until > now:
+                        record_wait("cooldownDeferred", self.cooldown_until - now)
                         raise RateLimitWait(self.cooldown_until - now)
                     raise TimeoutError
                 if delay <= 0:
                     self.last_request = now
                     return
+                cooldown = max(0, self.cooldown_until - now)
+            started = self.clock()
             self.wait(delay)
+            waited = self.clock() - started
+            record_wait("cooldown", min(cooldown, waited))
+            record_wait("pacing", max(0, waited - cooldown))
 
     def _retry_after(self, header):
         seconds = seconds_value(header)
@@ -109,7 +117,10 @@ class CatchERateLimiter:
                 if reset is not None:
                     delay = max(delay, reset - self.wall_clock() if reset >= 1_000_000_000 else reset)
             if delay > 0:
-                self.cooldown_until = max(self.cooldown_until, self.clock() + delay)
+                now = self.clock()
+                extension = now + delay - max(now, self.cooldown_until)
+                record_wait("cooldownSet", extension)
+                self.cooldown_until = max(self.cooldown_until, now + delay)
 
     def open(self, opener, request, *, timeout, recheck=None):
         deadline = self.clock() + timeout
@@ -117,18 +128,25 @@ class CatchERateLimiter:
             self._pace(deadline)
             if recheck is not None:
                 recheck()
+            started = self.clock()
+            remaining = deadline - started
+            if remaining <= 0:
+                raise TimeoutError
             try:
-                remaining = deadline - self.clock()
-                if remaining <= 0:
-                    raise TimeoutError
                 response = opener.open(request, timeout=remaining)
             except HTTPError as error:
+                record_request(request, error.code, self.clock() - started)
                 self._observe(error.headers, error.code)
                 if error.code != 429 or request.get_method() != "GET" or attempt == 2:
                     raise
                 error.close()
+            except Exception:
+                record_request(request, "transport-error", self.clock() - started)
+                raise
             else:
-                self._observe(getattr(response, "headers", None), getattr(response, "status", 200))
+                status = getattr(response, "status", 200)
+                record_request(request, status, self.clock() - started)
+                self._observe(getattr(response, "headers", None), status)
                 return response
 
 

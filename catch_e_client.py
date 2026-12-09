@@ -110,7 +110,7 @@ class CatchEClient:
         if parts.path == "/fm/contract/billing/status":
             return contract_id and set(query) == {"contract_id"}
         page_size = query.get("page_size")
-        if page_size not in ("25", "100") or not re.fullmatch(r"[1-9][0-9]{0,2}", query.get("page", "")):
+        if page_size not in ("25", "100", "250") or not re.fullmatch(r"[1-9][0-9]{0,2}", query.get("page", "")):
             return False
         page = int(query["page"])
         filters = set(query) - {"page", "page_size"}
@@ -120,6 +120,8 @@ class CatchEClient:
             return (filters == {"contract_payment_structure_id"} and page <= 20
                     and bool(re.fullmatch(r"[1-9][0-9]{0,9}", query["contract_payment_structure_id"])))
         if parts.path == "/fm/contract/budgets":
+            if filters == {"contract_id"}:
+                return contract_id and page_size == "250" and page <= 20
             classes = CatchEClient.PAYMENT_CLASSES + CatchEClient.ECM_CLASSES
             standard = filters == {"contract_id", "posting_class_code"} and query["posting_class_code"] in classes
             ecm_period = (filters == {"contract_id", "posting_class_code", "billing_period"}
@@ -301,6 +303,14 @@ class CatchEClient:
         if any(str(row.get("contract_id")) != contract_id or (code is not None and row.get("posting_class_code") != code)
                or (period is not None and row.get("billing_period") != period) for row in rows):
             raise APIError("A budget row does not match the selected contract and posting class.")
+        return rows
+
+    def all_budgets(self, contract_id):
+        target = identifier(contract_id)
+        rows = self._collection("/fm/contract/budgets", ("contract_budgets", "fm_contract_budgets"),
+                                {"contract_id": target}, ("id",), 20, page_size=250)
+        if any(str(row.get("contract_id")) != target for row in rows):
+            raise IdentityError("A budget belongs to a different contract.")
         return rows
 
     def internal_supplier(self):

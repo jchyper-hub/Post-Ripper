@@ -26,9 +26,9 @@ from payment_setup import (INSURANCE, PATH, INSURANCE_CLASSES, PaymentReader, ex
 
 PROFILE = Profile("live", "synthetic-payments", "synthetic")
 PAYMENT_CONFIG_SAMPLE = {
-    "finance": ("800000", "800006", 1, 1, "fortnightly", "standard", True),
-    "management-fee": ("800000", "800014", 0, 1, "fortnightly", "standard", True),
-    INSURANCE: ("800000", "800009", 0, 1, "fortnightly", "standard", True),
+    "finance": ("800000", "800006", 1, 1, "standard", True),
+    "management-fee": ("800000", "800014", 0, 1, "standard", True),
+    INSURANCE: ("800000", "800009", 0, 1, "standard", True),
 }
 
 

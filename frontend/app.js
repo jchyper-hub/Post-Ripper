@@ -10,6 +10,7 @@
   let activeOperation = null;
   let operationStarted = 0;
   let cooldownUntil = 0;
+  let pausedOperation = null;
   let profileInitialized = false;
   let initialStateReceived = false;
   let formOpen = true;
@@ -75,6 +76,8 @@
     if (elapsed) cooldownUntil = 0;
     const formatted = Math.floor(remaining / 60) + 'm ' + String(remaining % 60).padStart(2, '0') + 's';
     showError('catch-e-cooldown', remaining ? 'Catch-e requests paused. Try again in ' + formatted + '.' : '');
+    el('resume-catch-e').hidden = !pausedOperation;
+    el('resume-catch-e').disabled = active;
     return elapsed;
   }
   function formatDate(value) {
@@ -374,13 +377,14 @@
     if (panel.hidden) return;
     const financeDone = state.verifiedPayments.includes('finance');
     const feeDone = state.verifiedPayments.includes('management-fee');
+    const insuranceUnknown = record.insuranceFollowUp === 'check-insurer';
     const insuranceRequired = record.insuranceFollowUp === 'provider-arranged';
     const insuranceDone = state.verifiedPayments.includes('comprehensive-insurance');
     const insuranceNext = insuranceRequired && !insuranceDone;
     const inReview = !!payment && !payment.result;
     panel.hidden = inReview && !payment.notice;
     const title = !leaseConfirmed ? 'Confirm Lease Overridden' : !financeDone ? 'Next · Finance payments'
-      : !feeDone ? 'Next · Management Fee' : insuranceNext ? 'Next · Comprehensive Insurance' : 'Payments complete';
+      : !feeDone ? 'Next · Management Fee' : insuranceNext ? 'Next · Comprehensive Insurance' : insuranceUnknown ? 'Insurance needs review' : 'Payment schedules verified';
     const note = !leaseConfirmed ? 'In Catch-e, open Lease → Vary, untick Overridden and select Save.'
       : !financeDone ? 'Review the Finance arrangement and its payment schedule.'
         : !feeDone ? 'Finance is verified. Review the Management Fee arrangement.'
@@ -389,7 +393,7 @@
               : 'Finance and Management Fee schedules are verified.';
     setText('manual-title', title);
     setText('manual-instructions', note);
-    panel.classList.toggle('workflow-complete', feeDone && !insuranceNext);
+    panel.classList.toggle('workflow-complete', feeDone && !insuranceNext && !insuranceUnknown);
     el('reload-contract').hidden = true;
     el('confirm-payment-lease').hidden = leaseConfirmed;
     el('confirm-payment-lease').disabled = busy;
@@ -611,7 +615,8 @@
     const signature = JSON.stringify([check, increaseReady, canReview]);
     if (signature === renderedBilling) return;
     renderedBilling = signature;
-    const labels = {verified:'Verified', adjustment:'Additional billing needed', review:'Review required', unsupported:'Check unavailable'};
+    setText('billing-coverage-title', check.state === 'initial' ? 'Initial billing' : 'Final billing check');
+    const labels = {initial:'Initial setup', verified:'Verified', adjustment:'Additional billing needed', review:'Review required', unsupported:'Check unavailable'};
     setText('billing-coverage-state', increaseReady ? 'Increase ready for approval' : labels[check.state]);
     setText('billing-coverage-note', increaseReady ? 'Post Ripper will increase periodic billings from ' + check.savedCount +
       ' to ' + check.count + ' and add the final invoice on ' + formatDate(check.final) + ' once you approve.'
@@ -742,6 +747,22 @@
   function profile() {
     return {environment:el('profile-environment').value, client_id:el('profile-client').value.trim(), username:el('profile-username').value.trim()};
   }
+  async function resumeAfterCooldown() {
+    if (active || !pausedOperation) return;
+    const pending = pausedOperation;
+    if (pending.contractId !== el('contract-id').value.trim() || pending.contractId !== state?.contract?.id) {
+      pausedOperation = null;
+      renderCooldown();
+      return;
+    }
+    if (cooldownUntil) {
+      render((await send({op:'get_state'})).state);
+      if (cooldownUntil || active || pausedOperation !== pending) return;
+    }
+    pausedOperation = null;
+    run(pending.operation, pending.errorId);
+  }
+
   async function run(operation, errorId) {
     if (active) return;
     if (cooldownUntil > performance.now() && busyLabels[operation.op] && operation.op !== 'save_payroll_pdf') {
@@ -753,6 +774,9 @@
     let focus = null;
     try {
       const reply = await send(operation);
+      if (reply.resumeAfterCooldown && reply.state.contract) {
+        pausedOperation = {operation, errorId, contractId:reply.state.contract.id};
+      }
       if (Object.hasOwn(operation, 'password')) operation.password = null;
       if (operation.op === 'review_setup' && reply.ok && reply.state.review?.sourceVersion === operation.sourceVersion) {
         acceptedReview = reply.state.review.id;
@@ -996,9 +1020,13 @@
     run({op:'review_setup', contractId:record.id, sourceVersion:record.sourceVersion, inputs}, 'review-error');
   });
 
+  el('resume-catch-e').addEventListener('click', () => resumeAfterCooldown().catch(error => showError('catch-e-cooldown', error.message)));
   if (bridge) {
     send({op:'get_state'}).then(reply => render(reply.state)).catch(error => showError('connection-error', error.message));
-    setInterval(() => { if (renderCooldown()) render(); }, 1000);
+    setInterval(() => {
+      if (renderCooldown()) render();
+      if (pausedOperation && !cooldownUntil) resumeAfterCooldown().catch(error => showError('catch-e-cooldown', error.message));
+    }, 1000);
     let checkingProgress = false;
     setInterval(async () => {
       if (!active || !busyLabels[activeOperation] || checkingProgress) return;

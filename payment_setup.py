@@ -13,10 +13,10 @@ from urllib.request import Request
 from uuid import uuid4
 
 from catch_e_client import APIError, IdentityError, identifier, invalid_number, strict_object
-from contract_setup import (LIFE_STATUSES, PAYMENT_GROUPS, arrangement_header_matches, arrangement_matches, calendar_date, finance_terms,
+from contract_setup import (CYCLES, LIFE_STATUSES, PAYMENT_GROUPS, arrangement_header_matches, arrangement_matches, calendar_date, finance_terms,
                             integer, known_status_account, money, money_text, net_variance, next_month, payment_variance,
                             record_id, registration_anniversary, schedule_complete, schedule_rows, valid_reference)
-from core_setup import (BILLING_FIELDS, BUDGET_FIELDS, CONTRACT_FIELDS, TARGET_STATUSES, ProofReader, fields,
+from core_setup import (INITIAL_BILLING_REQUIRED, initial_billing_draft, BILLING_FIELDS, BUDGET_FIELDS, CONTRACT_FIELDS, TARGET_STATUSES, ProofReader, fields,
                         fingerprint, journal_path, record_result, unset)
 
 
@@ -176,6 +176,9 @@ class PaymentReader(ProofReader):
                 or any(record_id(quote.get(key)) != value for key, value in links.items())):
             raise IdentityError("The contract, driver and linked quote disagree.")
         billing = self.billing(target)
+        structure = billing.get("billing_structure")
+        if isinstance(structure, dict) and initial_billing_draft(contract, structure):
+            raise APIError(INITIAL_BILLING_REQUIRED)
         cycle_id = record_id(quote.get("pay_cycle_id"))
         if not cycle_id or cycle_id != record_id(contract.get("pay_cycle_id")):
             raise APIError("The configured billing cycle must match the linked quote.")
@@ -412,12 +415,11 @@ def insurance_components_for(contract, quote, class_budget, term, start):
 
 def in_payment_creation_scope(plan):
     e = plan.expected
-    if e["term"] not in SUPPORTED_PAYMENT_TERMS:
+    if (e["term"] not in SUPPORTED_PAYMENT_TERMS or not isinstance(e["billingCycle"], str)
+            or e["billingCycle"] not in CYCLES):
         return False
-    configuration = (e["postingMap"], e["classId"], e["deferral"], e["contractDeferral"], e["billingCycle"],
+    configuration = (e["postingMap"], e["classId"], e["deferral"], e["contractDeferral"],
                      e["gstMethod"], e["regularAmount"][1] > 0)
-    if plan.operation == INSURANCE and any(e["components"][code][0] <= 0 for code in ("FSL", "ISD")):
-        return False
     return configuration == PAYMENT_CREATION_CONFIGURATIONS.get(plan.operation)
 
 
@@ -507,7 +509,7 @@ def insurance_schedule_matches(detail, schedule, expected):
                 or (money(row.get("amount_net")), money(row.get("amount_gst"))) != targets[class_id]):
             return False
         seen.add(key)
-    return len(seen) == len(periods) * len(targets)
+    return all((period, class_id) in seen for period in periods for class_id, amounts in targets.items() if any(amounts))
 
 
 def other_headers(snapshot, operation):

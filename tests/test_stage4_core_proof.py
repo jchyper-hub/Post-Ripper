@@ -13,6 +13,7 @@ from contract_workspace import ContractWorkspace
 from contract_setup import billing_coverage
 from test_stage1 import Response
 from test_stage3 import ReviewClient, DRAFT
+from catch_e_rate_limit import RateLimitWait
 from core_setup import (BASELINE_STATUSES, BILLING_FIELDS, CONTRACT_FIELDS, TARGET_STATUSES, ProofReader, Snapshot,
                         execute, fields, journal_path, make_plan, verify_outcome)
 
@@ -336,6 +337,24 @@ class DesktopPilotTests(unittest.TestCase):
         version = self.workspace.snapshot()["contract"]["sourceVersion"]
         self.assertFalse(self.workspace.confirm_lease("123", version)["ok"])
         self.assertEqual(self.reader.sent, ["status", "billing"])
+
+    def test_cooldown_resumes_approved_billing_after_verified_status(self):
+        self.workspace.payments_enabled = True
+        review = self.review()
+        send = self.reader.send_once
+
+        def pause_at_billing(plan):
+            if plan.operation == "billing":
+                raise RateLimitWait(60)
+            return send(plan)
+
+        with patch.object(self.reader, "send_once", side_effect=pause_at_billing):
+            result = self.workspace.apply_setup(review["id"])
+        self.assertTrue(result["resumeAfterCooldown"])
+        self.assertEqual(self.reader.sent, ["status"])
+        self.assertTrue(self.workspace.apply_setup(review["id"])["ok"])
+        self.assertEqual(self.reader.sent, ["status", "billing"])
+
 
     def test_guided_setup_stops_before_lease_if_an_invoice_is_missing(self):
         self.workspace.payments_enabled = True
