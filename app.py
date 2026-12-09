@@ -54,6 +54,11 @@ class DesktopBridge:
             return request if set(request) == base | {"theme"} and request["theme"] in ("light", "dark") else None
         if operation == "load_contract":
             return request if set(request) == base | {"contractId"} and isinstance(request["contractId"], str) and len(request["contractId"]) <= 10 else None
+        if operation == "review_payment_variances":
+            contract_id, version = request.get("contractId"), request.get("sourceVersion")
+            return request if (set(request) == base | {"contractId", "sourceVersion"}
+                               and isinstance(contract_id, str) and re.fullmatch(r"[1-9][0-9]{0,9}", contract_id)
+                               and type(version) is int and 1 <= version <= 2**53 - 1) else None
         if operation == "save_payroll_pdf":
             year, review_id = request.get("year"), request.get("reviewId")
             return request if (self.choose_pdf and set(request) == base | {"reviewId", "year"}
@@ -130,6 +135,8 @@ class DesktopBridge:
             reply.update(self.workspace.review_payment(request["contractId"], request["sourceVersion"], request["kind"]))
         elif operation == "review_ecm":
             reply.update(self.workspace.review_ecm(request["contractId"], request["sourceVersion"]))
+        elif operation == "review_payment_variances":
+            reply.update(self.workspace.review_payment_variances(request["contractId"], request["sourceVersion"]))
         elif operation == "review_payroll":
             reply.update(self.workspace.review_payroll(request["contractId"], request["sourceVersion"], self.choose_workbook))
         elif operation == "save_payroll_pdf":

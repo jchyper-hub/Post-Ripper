@@ -101,6 +101,12 @@
         </details>
       </section>
       <section class="panel workspace-panel payment-panel"><details id="payments-details"><summary><span>Payment arrangements</span><span id="payment-count" class="section-note"></span></summary><div class="setup-table"><table><thead><tr><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Interval</th><th scope="col">Total periods¹</th><th scope="col">Deferred</th><th scope="col">First due</th></tr></thead><tbody id="payment-rows"></tbody></table></div><div id="payment-schedules"></div><p class="field-note">¹ Arrangement totals include deferred periods.</p></details></section>
+      <section class="panel workspace-panel" id="payment-variance-preview" aria-labelledby="payment-variance-preview-title">
+        <div class="section-heading"><h2 id="payment-variance-preview-title">Payment variance review</h2>
+          <button id="review-payment-variances" type="button" class="button-outlined">Review payment variances</button></div>
+        <p id="payment-variance-error" class="inline-error" role="alert" hidden></p>
+        <div id="payment-variance-values"></div>
+      </section>
       <section id="ecm-panel" class="panel workspace-panel" aria-labelledby="ecm-title" hidden>
         <div class="section-heading"><h2 id="ecm-title" tabindex="-1">ECM and FBT</h2><button id="review-ecm" class="button-outlined" type="button">Review ECM and FBT</button></div>
         <p id="ecm-error" class="inline-error" role="alert" hidden></p>

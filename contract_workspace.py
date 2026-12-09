@@ -22,6 +22,7 @@ from ecm_review import capture_ecm_review
 from payment_setup import (FRESH_CONTRACT_FIELDS, INSURANCE, PAYMENT_OPERATIONS, check_other_attempt, execute_payment,
                            in_payment_creation_scope, inspect_payment, matching_headers, payment_lock, payment_plan,
                            preview_payment, unsupported_payment_term, verify_core)
+from payment_variance_review import review_variances
 from payroll_advice import excel_workbook, export_pdf, lease_advice, workbook_digest
 
 
@@ -716,6 +717,21 @@ class ContractWorkspace:
             return {"ok": True, "notice": " ".join(notices)}
         except (APIError, OSError) as error:
             return {"ok": False, "error": str(error) if isinstance(error, APIError) else "Check the local Lease journal before updating again."}
+        finally:
+            self._finish()
+
+    def review_payment_variances(self, contract_id, source_version):
+        self._start("review_payment_variances")
+        try:
+            reader, record = self.reader, self._record
+            if not reader or not record or (record["id"], record["sourceVersion"]) != (contract_id, source_version):
+                raise APIError("Load the contract before reviewing payment variances.")
+            contract = reader.entity("contract", contract_id)
+            quote = self._linked_quote(reader, contract)
+            results = review_variances(reader, contract_id, quote)
+            return {"ok": True, "paymentVariances": results}
+        except APIError as error:
+            return {"ok": False, "error": str(error)}
         finally:
             self._finish()
 

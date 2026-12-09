@@ -11,6 +11,7 @@
   let operationStarted = 0;
   let cooldownUntil = 0;
   let pausedOperation = null;
+  let varianceSource = null;
   let profileInitialized = false;
   let initialStateReceived = false;
   let formOpen = true;
@@ -36,6 +37,7 @@
     apply_setup:'Applying approved setup…', confirm_lease:'Refreshing Catch-e after the Lease change…',
     review_payment:'Checking payment sources and arrangements…', apply_payment:'Creating the arrangement and verifying the schedule…',
     review_ecm:'Reading FBT years and saved ECM budgets…', preview_ecm_update:'Checking the selected Lease budget periods…',
+    review_payment_variances:'Reading saved payment variances…',
     review_payroll:'Preparing payroll advice…', save_payroll_pdf:'Exporting reviewed Payroll Advice PDF…',
     apply_ecm_update:'Applying and verifying the selected Lease budget changes…'
   };
@@ -459,6 +461,23 @@
     }
   }
 
+  function showPaymentVariances(results) {
+    const view = el('payment-variance-values');
+    view.replaceChildren();
+    for (const result of results) {
+      const section = document.createElement('section');
+      cell(section, paymentLabels[result.kind], 'h3');
+      const variance = result.variance;
+      if (variance) section.appendChild(facts([['Life billing budget', '$' + variance.budget],
+        ['Life payments', '$' + variance.payments], ['Net variance', variance.difference]]));
+      if (result.notice) cell(section, result.notice, 'p');
+      if (result.adjustments.length) section.appendChild(ecmTable('Proposed net budget adjustments',
+        ['From', 'Through', 'Billings', 'Per billing'],
+        result.adjustments.map(row => [formatDate(row.from), formatDate(row.through), row.count, row.netChange])));
+      view.appendChild(section);
+    }
+  }
+
   function renderEcm(record, busy) {
     const panel = el('ecm-panel');
     const view = el('ecm-review-values');
@@ -713,6 +732,13 @@
     if (el('core-approval').open && (!matches || !state.review?.coreReady || state.review.id !== approvalReview)) el('core-approval').close();
     const payment = matches && state.paymentReview?.sourceVersion === record.sourceVersion ? state.paymentReview : null;
     renderPayment(payment, networkBusy);
+    el('payment-variance-preview').hidden = !matches;
+    el('review-payment-variances').disabled = networkBusy || !matches;
+    if (varianceSource !== (matches ? record.sourceVersion : null)) {
+      varianceSource = matches ? record.sourceVersion : null;
+      el('payment-variance-values').replaceChildren();
+      showError('payment-variance-error', '');
+    }
     renderEcm(matches ? record : null, networkBusy);
     renderPayroll(matches ? record : null, busy, networkBusy);
     el('payment-actions').hidden = !state.paymentsEnabled;
@@ -804,6 +830,8 @@
         showError('ecm-notice', reply.notice);
         focus = 'ecm-title';
       }
+      if (operation.op === 'review_payment_variances' && reply.ok && reply.state.contract?.id === el('contract-id').value.trim())
+        showPaymentVariances(reply.paymentVariances);
       if (operation.op === 'review_payroll' && reply.ok && reply.state.payrollReview) focus = 'payroll-title';
       if (operation.op === 'save_payroll_pdf' && reply.ok && reply.notice) showError('payroll-notice', reply.notice);
       if (['review_payment', 'apply_payment'].includes(operation.op) && reply.ok && reply.state.paymentReview?.result) {
@@ -925,6 +953,10 @@
     const record = state?.contract;
     if (!record || record.id !== el('contract-id').value.trim()) return;
     run({op:'review_ecm', contractId:record.id, sourceVersion:record.sourceVersion}, 'ecm-error');
+  });
+  el('review-payment-variances').addEventListener('click', () => {
+    const record = state?.contract;
+    if (record) run({op:'review_payment_variances', contractId:record.id, sourceVersion:record.sourceVersion}, 'payment-variance-error');
   });
   el('choose-payroll').addEventListener('click', () => {
     const record = state?.contract;

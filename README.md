@@ -6,6 +6,10 @@ After signing in with your Catch-e API credentials, load a contract and select *
 
 Use the billing period and scope controls to inspect one billing, the rest of its FBT year, or subsequent billings. The FBT cross-check flags positive budget or actual fringe benefit figures and shows when part of the result is unavailable.
 
+## Review payment variances
+
+Choose **Review payment variances** after loading a contract with saved payment schedules. Post Ripper compares net Life Billing Budget with net Life Payments and treats differences from −$1.00 to +$1.00 as within tolerance. For a fresh lease with an out-of-tolerance balance, it previews the net per-billing adjustment. Finance, Management Fee and Comprehensive Insurance are reviewed separately. Apply approved budget changes through the internal workflow after confirming GST treatment.
+
 ## Prepare Payroll Advice
 
 Generate and populate one Catch-e Payroll Advice workbook, then load the same contract in Post Ripper and select the saved `.xlsx` file under **Payroll Advice**. The app checks saved amounts for every Lease billing and the saved FBT result for each applicable year before the final year. It shows an advice for each of the first two FBT years with billings. Where amounts change, the PDF includes a dated schedule. The second advice starts with the first saved billing in April or later. An EV marked **EV Exempt Reportable** has zero ECM.
