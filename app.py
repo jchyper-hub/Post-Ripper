@@ -54,6 +54,11 @@ class DesktopBridge:
             return request if set(request) == base | {"theme"} and request["theme"] in ("light", "dark") else None
         if operation == "load_contract":
             return request if set(request) == base | {"contractId"} and isinstance(request["contractId"], str) and len(request["contractId"]) <= 10 else None
+        if operation == "review_payment_variances":
+            contract_id, version = request.get("contractId"), request.get("sourceVersion")
+            return request if (set(request) == base | {"contractId", "sourceVersion"}
+                               and isinstance(contract_id, str) and re.fullmatch(r"[1-9][0-9]{0,9}", contract_id)
+                               and type(version) is int and 1 <= version <= 2**53 - 1) else None
         if operation == "save_payroll_pdf":
             year, review_id = request.get("year"), request.get("reviewId")
             return request if (self.choose_pdf and set(request) == base | {"reviewId", "year"}
@@ -130,6 +135,8 @@ class DesktopBridge:
             reply.update(self.workspace.review_payment(request["contractId"], request["sourceVersion"], request["kind"]))
         elif operation == "review_ecm":
             reply.update(self.workspace.review_ecm(request["contractId"], request["sourceVersion"]))
+        elif operation == "review_payment_variances":
+            reply.update(self.workspace.review_payment_variances(request["contractId"], request["sourceVersion"]))
         elif operation == "review_payroll":
             reply.update(self.workspace.review_payroll(request["contractId"], request["sourceVersion"], self.choose_workbook))
         elif operation == "save_payroll_pdf":
@@ -285,13 +292,17 @@ def run_desktop(store, workspace, *, on_ready=None):
 
 
 def main(*, core_enabled=False, payments_enabled=False):
+    from catch_e_metrics import configure_api_metrics
     parser = argparse.ArgumentParser(description="Post Ripper contract setup.")
     parser.add_argument("--profile", type=Path, help="Optional non-secret connection profile.")
+    parser.add_argument("--api-metrics", type=Path, help="Append API workflow metrics to a JSON Lines file.")
     arguments = parser.parse_args()
     try:
+        if arguments.api_metrics:
+            configure_api_metrics(arguments.api_metrics)
         store = SettingsStore()
         profile = read_profile(arguments.profile) if arguments.profile else None
-    except SettingsError as error:
+    except (SettingsError, OSError) as error:
         startup_error(str(error))
         return 1
     return run_desktop(store, ContractWorkspace(store, profile=profile, core_enabled=core_enabled,

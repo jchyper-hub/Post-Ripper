@@ -13,10 +13,10 @@ from urllib.request import Request
 from uuid import uuid4
 
 from catch_e_client import APIError, IdentityError, identifier, invalid_number, strict_object
-from contract_setup import (LIFE_STATUSES, PAYMENT_GROUPS, arrangement_header_matches, arrangement_matches, calendar_date, finance_terms,
+from contract_setup import (CYCLES, LIFE_STATUSES, PAYMENT_GROUPS, arrangement_header_matches, arrangement_matches, calendar_date, finance_terms,
                             integer, known_status_account, money, money_text, net_variance, next_month, payment_variance,
                             record_id, registration_anniversary, schedule_complete, schedule_rows, valid_reference)
-from core_setup import (BILLING_FIELDS, BUDGET_FIELDS, CONTRACT_FIELDS, TARGET_STATUSES, ProofReader, fields,
+from core_setup import (INITIAL_BILLING_REQUIRED, initial_billing_draft, BILLING_FIELDS, BUDGET_FIELDS, CONTRACT_FIELDS, TARGET_STATUSES, ProofReader, fields,
                         fingerprint, journal_path, record_result, unset)
 
 
@@ -42,8 +42,10 @@ QUOTE_FIELDS = ("quote_id driver_id client_id posting_map_id supplier_id_financi
 COMMON_KEYS = {"contract_id", "payment_type", "supplier_id", "payment_interval", "due_day", "total_payments", "first_payment_due"}
 TYPE_KEYS = {"finance": {"amounts", "first_payment", "first_gst", "regular_gst", "periods_deferred"},
              "management-fee": {"amounts", "amount_gst"}, INSURANCE: {"amounts", "amount_gst"}}
-# Posting map, posting class, total, deferral, contract deferral, billing cycle, GST method, positive GST.
-PROVED_CONFIGURATIONS = {}
+SUPPORTED_PAYMENT_TERMS = (12, 24, 48, 60)
+# Posting map, posting class, deferral, contract deferral, billing cycle, GST method, positive GST.
+# The public build has no verified account-specific configurations.
+PAYMENT_CREATION_CONFIGURATIONS = {}
 VALIDATION_LABELS = {
     "contract_id": "Contract", "payment_type": "Payment type", "supplier_id": "Payee",
     "payment_interval": "Frequency", "due_day": "Due day", "total_payments": "Total periods",
@@ -174,6 +176,9 @@ class PaymentReader(ProofReader):
                 or any(record_id(quote.get(key)) != value for key, value in links.items())):
             raise IdentityError("The contract, driver and linked quote disagree.")
         billing = self.billing(target)
+        structure = billing.get("billing_structure")
+        if isinstance(structure, dict) and initial_billing_draft(contract, structure):
+            raise APIError(INITIAL_BILLING_REQUIRED)
         cycle_id = record_id(quote.get("pay_cycle_id"))
         if not cycle_id or cycle_id != record_id(contract.get("pay_cycle_id")):
             raise APIError("The configured billing cycle must match the linked quote.")
@@ -209,7 +214,8 @@ class PaymentReader(ProofReader):
             if insurer:
                 selected["insurer"] = fields(self.entity("supplier", insurer),
                                              ("supplier_id", "supplier_code", "supplier_type", "status"))
-        budgets = {code: sorted((fields(row, BUDGET_FIELDS) for row in self.budgets(target, code)),
+        page_size = 25 if operation == INSURANCE else 100
+        budgets = {code: sorted((fields(row, BUDGET_FIELDS) for row in self.budgets(target, code, page_size=page_size)),
                                 key=lambda row: str(row["id"])) for code in budget_codes}
         arrangements = sorted((fields(row, HEADER_FIELDS) for row in self.arrangements(target)),
                               key=lambda row: str(row["contract_payment_structure_id"]))
@@ -407,15 +413,24 @@ def insurance_components_for(contract, quote, class_budget, term, start):
                          zip(net.items(), (premium_gst, levy_gst, Decimal(0), Decimal(0)))}
 
 
-def in_proved_scope(plan):
+def in_payment_creation_scope(plan):
     e = plan.expected
-    if not isinstance(e["billingCycle"], str) or not isinstance(e["gstMethod"], str):
+    if (e["term"] not in SUPPORTED_PAYMENT_TERMS or not isinstance(e["billingCycle"], str)
+            or e["billingCycle"] not in CYCLES):
         return False
-    configuration = (e["postingMap"], e["classId"], e["term"], e["deferral"], e["contractDeferral"], e["billingCycle"],
+    configuration = (e["postingMap"], e["classId"], e["deferral"], e["contractDeferral"],
                      e["gstMethod"], e["regularAmount"][1] > 0)
-    if plan.operation == INSURANCE and any(e["components"][code][0] <= 0 for code in ("FSL", "ISD")):
-        return False
-    return configuration in PROVED_CONFIGURATIONS.get(plan.operation, ())
+    return configuration == PAYMENT_CREATION_CONFIGURATIONS.get(plan.operation)
+
+
+def unsupported_payment_term(operation, term):
+    term = integer(term, 1)
+    if term is None or term in SUPPORTED_PAYMENT_TERMS:
+        return None
+    allowed = ", ".join(map(str, SUPPORTED_PAYMENT_TERMS[:-1]))
+    payment = PAYMENT_OPERATIONS[operation][0]
+    return (f"{payment} creation is unavailable for this {term}-month lease. "
+            f"Supported terms are {allowed} and {SUPPORTED_PAYMENT_TERMS[-1]} months.")
 
 
 def matching_headers(snapshot, operation):
@@ -434,9 +449,10 @@ def read_payment(reader, plan, after, structure_id=None):
     if any(detail.get(key) != value for key, value in header.items() if key != "final_payment_due"):
         raise APIError("The payment arrangement list and detail disagree. Reconcile the result.")
     expected = plan.expected
-    schedule = sorted(reader.schedule(found), key=lambda row: (str(row.get("payment_period_no")).zfill(4),
-                                                               str(row.get("payment_period_item_no")), str(row.get("posting_class_id"))))
     insurance = plan.operation == INSURANCE
+    page_size = 25 if insurance else 100
+    schedule = sorted(reader.schedule(found, page_size=page_size), key=lambda row: (str(row.get("payment_period_no")).zfill(4),
+                                                               str(row.get("payment_period_item_no")), str(row.get("posting_class_id"))))
     matches_schedule = (insurance_schedule_matches(detail, schedule, expected) if insurance else
                         arrangement_matches(detail, schedule, expected,
                                             schedule_complete(schedule, expected["classId"], expected["actual"])))
@@ -462,6 +478,11 @@ def read_payment(reader, plan, after, structure_id=None):
         variance = payment_variance(after.budgets[code], schedule, expected["classId"], expected["actual"])
     if variance is None:
         raise APIError("Complete matching net payment variance could not be verified.")
+    schedule_view = schedule_rows(schedule)
+    if insurance:
+        codes = {class_id: code for code, class_id in INSURANCE_CLASSES.items()}
+        for row in schedule_view:
+            row["classCode"] = codes[row["classId"]]
     return {"type": plan.operation, "structureId": found, "supplier": detail["supplier_id"], "interval": detail["payment_interval"],
             "firstDue": detail["first_payment_due"], "finalDue": schedule[-1]["payment_date"],
             "finalDueSource": "arrangement and schedule" if stated_finals else "generated schedule",
@@ -470,7 +491,7 @@ def read_payment(reader, plan, after, structure_id=None):
             "financeReferenceMatched": reference_matched,
             "net": money_text(payment_net),
             "gst": money_text(sum(money(row["amount_gst"]) for row in schedule)),
-            "variance": variance, "schedule": schedule_rows(schedule)}
+            "variance": variance, "schedule": schedule_view}
 
 
 def insurance_schedule_matches(detail, schedule, expected):
@@ -488,7 +509,7 @@ def insurance_schedule_matches(detail, schedule, expected):
                 or (money(row.get("amount_net")), money(row.get("amount_gst"))) != targets[class_id]):
             return False
         seen.add(key)
-    return len(seen) == len(periods) * len(targets)
+    return all((period, class_id) in seen for period in periods for class_id, amounts in targets.items() if any(amounts))
 
 
 def other_headers(snapshot, operation):
@@ -571,10 +592,18 @@ def check_other_attempt(plan, directory):
 def execute_payment(reader, plan, approved, directory, *, controlled=False):
     if approved != plan.approval:
         raise APIError("The payment request does not match the approved review.")
-    if not controlled and not in_proved_scope(plan):
-        raise APIError("This payment configuration still requires a controlled Catch-e proof.")
+    if not controlled and not in_payment_creation_scope(plan):
+        raise APIError(unsupported_payment_term(plan.operation, plan.expected["term"])
+                       or "This payment configuration still requires a controlled Catch-e proof.")
     with payment_lock(directory, plan):
-        current = reader.capture_payments(plan.operation)
+        try:
+            current = reader.capture_payments(plan.operation)
+        except APIError as error:
+            if error.status != 429:
+                raise
+            name = PAYMENT_OPERATIONS[plan.operation][0]
+            raise APIError(f"Catch-e paused the preflight. PR did not submit a {name} schedule. "
+                           f"Review {name} after the cooldown.", 429) from None
         fresh = payment_plan(reader, current, plan.operation)
         if fresh.approval != plan.approval:
             raise APIError("Catch-e payment sources or arrangements changed after approval. Review them again.")
@@ -607,6 +636,10 @@ def execute_payment(reader, plan, approved, directory, *, controlled=False):
             if isinstance(error, PaymentValidationError):
                 marker["validationIssues"] = error.issues
             record_result(path, marker)
+            if error.status == 429 and marker.get("structureId"):
+                name = PAYMENT_OPERATIONS[plan.operation][0]
+                raise APIError(f"Catch-e created {name} arrangement {marker['structureId']}. "
+                               f"Verification paused. Use Review {name} after the cooldown to verify the existing schedule.", 429) from None
             raise
         record_result(path, {**marker, "state": "verified"})
         return {**result, **receipt, "state": "verified"}

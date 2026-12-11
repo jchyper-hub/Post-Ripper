@@ -2,9 +2,9 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import APP_PAGE, DesktopBridge
@@ -31,6 +31,8 @@ class AdviceReader:
             self.amounts.update({period: (net, gst) for period, _, net, gst
                                  in allocation(Decimal(amount), range(first, last + 1), "yes")})
         self.shortfall = 0
+        self.shortfalls = {}
+        self.changed_invoice = None
         self.previous = 0
 
     def billing(self, contract_id):
@@ -52,8 +54,16 @@ class AdviceReader:
     def entity(self, kind, identifier):
         return self.contract
 
+    def all_budgets(self, contract_id):
+        invoices = [{**self.budgets("123", None, period=period)[0], "posting_class_code": "FIN"}
+                    for period in range(1, len(self.rows) + 1)]
+        if self.changed_invoice:
+            invoices[1].update(amount_net=1590.98, amount_gst=159.10)
+        return invoices + [{**row, "posting_class_code": code} for code in self.ECM_CLASSES
+                           for row in self.budgets("123", code)]
+
     def contract_fbt(self, contract_id, year):
-        return {"budget_fringe_benefit": self.shortfall, "actual_fringe_benefit": 0, "budget_statutory_rate": 0.2,
+        return {"budget_fringe_benefit": self.shortfalls.get(year, self.shortfall), "actual_fringe_benefit": 0, "budget_statutory_rate": 0.2,
                 "start_of_year_date": "2026-12-06" if year == 2027 else "2027-04-01",
                 "fbt_year_days": 365 if year == 2027 else 366}
 
@@ -83,6 +93,31 @@ class PayrollAdviceTest(unittest.TestCase):
         current, next_year = self.advice()
         self.assertTrue(current["evExempt"])
         self.assertEqual([row["rates"][0]["postTax"] for row in (current, next_year)], ["0.00", "0.00"])
+
+    def test_saved_invoice_variation_and_ecm_are_reflected_without_recalculation(self):
+        self.reader.changed_invoice = True
+        self.reader.amounts[8] = (Decimal("900"), Decimal("90"))
+        self.reader.shortfalls = {2031: 99, 2028: -1}
+        current, _ = self.advice()
+        self.assertEqual([rate["invoice"] for rate in current["rates"][:3]], ["1750.02", "1750.08", "1750.02"])
+        self.assertEqual(current["rates"][-1]["postTax"], "990.00")
+        self.reader.shortfalls[2029] = 0.01
+        with self.assertRaisesRegex(APIError, "year ending 2029"):
+            self.advice()
+
+    def test_export_uses_reviewed_advice_without_another_catch_e_request(self):
+        with TemporaryDirectory() as directory:
+            workspace = ContractWorkspace(SettingsStore(directory), payments_enabled=True)
+            workspace.reader = object()
+            workspace._record = {"id": "123", "sourceVersion": 1}
+            reviewed = self.advice()
+            workspace._payroll_review = {"id": "review", "sourceVersion": 1, "advices": reviewed}
+            source, output = Path(directory) / "source.xlsx", Path(directory) / "advice.pdf"
+            workspace._payroll_input = (source, "first-review-digest")
+            with patch("contract_workspace.export_pdf", return_value=output.name) as export:
+                reply = workspace.save_payroll_pdf("review", 2028, lambda _: output)
+            self.assertTrue(reply["ok"])
+            export.assert_called_once_with(source, "first-review-digest", reviewed[1], output)
 
     def test_refuses_mismatched_workbook_existing_billings_and_fbt_shortfall(self):
         self.book["contractId"] = "124"

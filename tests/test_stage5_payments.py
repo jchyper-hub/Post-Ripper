@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import asdict, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from email.message import Message
 from io import BytesIO
@@ -25,10 +25,10 @@ from payment_setup import (INSURANCE, PATH, INSURANCE_CLASSES, PaymentReader, ex
 
 
 PROFILE = Profile("live", "synthetic-payments", "synthetic")
-PROVED_SAMPLE = {
-    "finance": {("800000", "800006", 48, 1, 1, "fortnightly", "standard", True)},
-    "management-fee": {("800000", "800014", 48, 0, 1, "fortnightly", "standard", True)},
-    INSURANCE: {("800000", "800009", 48, 0, 1, "fortnightly", "standard", True)},
+PAYMENT_CONFIG_SAMPLE = {
+    "finance": ("800000", "800006", 1, 1, "standard", True),
+    "management-fee": ("800000", "800014", 0, 1, "standard", True),
+    INSURANCE: ("800000", "800009", 0, 1, "standard", True),
 }
 
 
@@ -65,18 +65,32 @@ class PaymentSample(PaymentReader):
                           budgets={"FIN": {"posting_class_id": "800006"},
                                    "MFEE": {"posting_class_id": "800014", "amount_net": Decimal("30"), "amount_gst": Decimal("3")}})
         self.billing_state = {"billing_started_flag": "no", "previous_period": 0,
-                              "rental_billing_summary": {"final": {"billing_date": "2030-11-21"}},
+                              "rental_billing_summary": {"final": {}},
                               "billing_structure": {"billing_interval": "fortnightly", "initial_billings": 0,
-                                                    "periodic_billings": 104, "total_billings": 104, "payment_method": "eft",
+                                                    "payment_method": "eft",
                                                     "periodic_start_date": "2026-12-10"}}
         self.rows = {}
+        self.set_term(48)
+
+    def set_term(self, term):
+        start = date.fromisoformat(self.contract["contract_start"])
+        end = next_month(start, start.day, term) - timedelta(days=1)
+        self.contract.update(term=term, contract_end=end.isoformat(),
+                             finance_end=next_month(start, start.day, term - 1).isoformat())
+        self.quote["term"] = term
+        billing = self.billing_state["billing_structure"]
+        first_billing = date.fromisoformat(billing["periodic_start_date"])
+        count = (end - first_billing - timedelta(days=1)).days // 14 + 1
+        billing.update(periodic_billings=count, total_billings=count)
+        last_billing = first_billing + timedelta(days=14 * (count - 1))
+        self.billing_state["rental_billing_summary"]["final"]["billing_date"] = last_billing.isoformat()
         for code, class_id, net, gst, delta in (("FIN", "800006", self.regular, Decimal("20.01"), Decimal("1")),
                                                  ("MFEE", "800014", Decimal("30"), Decimal("3"), Decimal("-1"))):
-            result_net = net * (47 if code == "FIN" else 48)
+            result_net = net * (term - 1 if code == "FIN" else term)
             self.rows[code] = [{"id": f"{code}-{n}", "contract_id": "123", "posting_class_code": code,
                                 "posting_class_id": class_id, "billing_period": n, "billing_type_flag": "periodic",
                                 "status_flag": "pending", "amount_net": (result_net + delta) if n == 1 else 0,
-                                "amount_gst": gst if n == 1 else 0} for n in range(1, 105)]
+                                "amount_gst": gst if n == 1 else 0} for n in range(1, count + 1)]
 
     def add_provider_sources(self):
         self.quote["insurance"].update(billing_type="monthly", fund_1st_year_flag="no", cost="300.00", fire_service_levy="3.00",
@@ -85,8 +99,9 @@ class PaymentSample(PaymentReader):
         self.contract.update(supplier_id_insurer="800272", insurance_type="Comprehensive", policy_owner_type="insurer_internal",
                              insurance_term=0, insurance_start="0000-00-00", insurance_self_billing="no", insurance_base="300.00",
                              insurance_fire_service_levy="3.00", insurance_broker_fee_monthly=0, insurance_stamp_duty="18.00")
+        budget_net = Decimal("321.00") * self.contract["term"] + Decimal("0.37")
         self.rows["INS"] = [{**row, "id": f"INS-{n}", "posting_class_code": "INS", "posting_class_id": "800009",
-                             "amount_net": "15408.37" if n == 1 else 0} for n, row in enumerate(self.rows["FIN"], 1)]
+                             "amount_net": budget_net if n == 1 else 0} for n, row in enumerate(self.rows["FIN"], 1)]
 
     def respond(self, _client, request, *, timeout):
         parts = urlsplit(request.full_url)
@@ -120,7 +135,8 @@ class PaymentSample(PaymentReader):
             self.read_pages.append(int(query["page"]))
             result = "fm_contract_payment_schedules", self.schedules[query["contract_payment_structure_id"]]
         elif path == "/fm/contract/budgets":
-            rows = self.rows[query["posting_class_code"]]
+            code = query.get("posting_class_code")
+            rows = self.rows[code] if code else [row for rows in self.rows.values() for row in rows]
             if "billing_period" in query:
                 rows = [row for row in rows if row["billing_period"] == int(query["billing_period"])]
             result = "fm_contract_budgets", rows
@@ -132,11 +148,12 @@ class PaymentSample(PaymentReader):
             raise AssertionError(path)
         key, rows = result
         page = int(query["page"])
+        size = int(query["page_size"])
         total = len(rows)
-        page_rows = rows[25*(page-1):25*page]
-        if self.fail == "short page" and path.endswith("payment-schedules") and page == 2:
+        page_rows = rows[size*(page-1):size*page]
+        if self.fail == "short page" and path.endswith("payment-schedules") and page == min(2, (total+size-1)//size):
             page_rows = page_rows[:-1]
-        return SampleResponse({"_embedded": {key: page_rows}, "total_items": total, "page_count": (total+24)//25,
+        return SampleResponse({"_embedded": {key: page_rows}, "total_items": total, "page_count": (total+size-1)//size,
                                "page": page if total else 0})
 
     def create(self, body):
@@ -206,6 +223,27 @@ class PaymentsTest(unittest.TestCase):
     def apply(self, plan):
         return execute_payment(self.reader, plan, plan.approval, self.journal, controlled=True)
 
+    def test_rate_limited_finance_preflight_leaves_no_create_attempt(self):
+        plan = self.plan()
+        with patch.object(self.reader, "capture_payments", side_effect=APIError("Rate limited", 429)):
+            with self.assertRaisesRegex(APIError, "did not submit a Finance schedule"):
+                self.apply(plan)
+        self.assertFalse(journal_path(self.journal, plan).exists())
+        self.assertEqual(self.reader.posts, [])
+
+    def test_rate_limited_fee_readback_recovers_existing_schedule(self):
+        before = self.reader.capture_payments("management-fee")
+        plan = payment_plan(self.reader, before, "management-fee")
+        with patch.object(self.reader, "capture_payments", side_effect=[before, APIError("Rate limited", 429)]):
+            with self.assertRaisesRegex(APIError, "created Management Fee arrangement"):
+                self.apply(plan)
+        marker = json.loads(journal_path(self.journal, plan).read_text(encoding="utf-8"))
+        self.assertEqual((marker["state"], marker["structureId"]), ("reconciliation_required", "800"))
+        current = self.reader.capture_payments("management-fee")
+        result = inspect_payment(self.reader, plan, current, self.journal)
+        self.assertEqual((result["state"], result["actual"]), ("recovered", 48))
+        self.assertEqual(len(self.reader.posts), 1)
+
     def test_both_types_exact_payloads_complete_native_readback_and_inclusive_variance(self):
         finance = self.plan()
         self.assertEqual(json.loads(payment_body(finance)), [{
@@ -216,7 +254,7 @@ class PaymentsTest(unittest.TestCase):
         self.assertEqual((result["total"], result["deferred"], result["actual"]), (48, 1, 47))
         self.assertEqual((result["net"], result["gst"]), ("9,404.70", "940.47"))
         self.assertEqual((result["variance"]["difference"], result["variance"]["preferred"]), ("+1.00", True))
-        self.assertEqual(self.reader.read_pages, [1, 2])
+        self.assertEqual(self.reader.read_pages, [1])
         self.assertEqual((result["finalDue"], result["finalDueSource"]), ("2030-11-20", "generated schedule"))
         fee = self.plan("management-fee")
         self.assertEqual(fee.payload, {"contract_id": "123", "payment_type": "management-fee", "supplier_id": "800003",
@@ -226,7 +264,7 @@ class PaymentsTest(unittest.TestCase):
         self.assertEqual((fee_result["total"], fee_result["deferred"], fee_result["actual"]), (48, 0, 48))
         self.assertEqual((fee_result["net"], fee_result["gst"]), ("1,440.00", "144.00"))
         self.assertEqual((fee_result["variance"]["difference"], fee_result["variance"]["preferred"]), ("-1.00", True))
-        self.assertEqual(self.reader.read_pages, [1, 2, 1, 2])
+        self.assertEqual(self.reader.read_pages, [1, 1])
         with self.assertRaisesRegex(APIError, "changed after approval"):
             self.apply(finance)
         reloaded = self.reader.capture_payments("finance")
@@ -247,7 +285,7 @@ class PaymentsTest(unittest.TestCase):
                                         "payment_interval": "monthly", "due_day": 1, "total_payments": 48,
                                         "first_payment_due": "2026-12-05",
                                         "amounts": {"INS": 300.00, "FSL": 3.00, "INSFEE": 0.0, "ISD": 18.00}, "amount_gst": 30.30})
-        with patch("payment_setup.PROVED_CONFIGURATIONS", {}):
+        with patch("payment_setup.PAYMENT_CREATION_CONFIGURATIONS", {}):
             with self.assertRaisesRegex(APIError, "controlled Catch-e proof"):
                 execute_payment(self.reader, plan, plan.approval, self.journal)
         self.reader.fail = "timeout after commit"
@@ -293,7 +331,7 @@ class PaymentsTest(unittest.TestCase):
         plan = self.plan()
         with self.assertRaisesRegex(APIError, "approved review"):
             execute_payment(self.reader, plan, "wrong", self.journal, controlled=True)
-        with patch("payment_setup.PROVED_CONFIGURATIONS", {}):
+        with patch("payment_setup.PAYMENT_CREATION_CONFIGURATIONS", {}):
             with self.assertRaisesRegex(APIError, "controlled Catch-e proof"):
                 execute_payment(self.reader, plan, plan.approval, self.journal)
         self.reader.rows["FIN"][0]["amount_net"] += 10
@@ -398,6 +436,56 @@ class PaymentsTest(unittest.TestCase):
                 with payment_lock(self.journal, plan):
                     self.fail("Lock must be shared across payment types and callers.")
 
+    def test_desktop_creates_and_verifies_each_supported_payment_term(self):
+        cases = (
+            ("finance", 1, "2027-01-20", "11-20", 1, Decimal("200.10"), Decimal("20.01"), "+1.00"),
+            ("management-fee", 0, "2027-01-01", "12-01", 1, Decimal("30"), Decimal("3"), "-1.00"),
+            (INSURANCE, 0, "2026-12-05", "11-01", 4, Decimal("321"), Decimal("30.30"), "+0.37"),
+        )
+        for term, final_year in ((12, 2027), (24, 2028), (48, 2030), (60, 2031)):
+            with (self.subTest(term=term), TemporaryDirectory() as directory,
+                  patch("contract_workspace.known_status_account", lambda profile: profile == PROFILE),
+                  patch("payment_setup.PAYMENT_CREATION_CONFIGURATIONS", PAYMENT_CONFIG_SAMPLE)):
+                workspace = ContractWorkspace(SettingsStore(directory), profile=PROFILE, client_factory=PaymentSample,
+                                              core_enabled=True, payments_enabled=True)
+                self.addCleanup(workspace.close)
+                self.assertTrue(workspace.sign_in(asdict(PROFILE), "fixture-password")["ok"])
+                fixture = workspace.reader
+                fixture.set_term(term)
+                fixture.add_provider_sources()
+                self.assertTrue(workspace.load_contract("123")["ok"])
+                version = workspace.snapshot()["contract"]["sourceVersion"]
+                self.assertTrue(workspace.confirm_lease("123", version)["ok"])
+                for index, (kind, deferred, first, final_month, components, net, gst, variance) in enumerate(cases):
+                    with self.subTest(kind=kind):
+                        reviewed = workspace.review_payment("123", version, kind)
+                        self.assertTrue(reviewed["ok"], reviewed.get("error"))
+                        review = workspace.snapshot()["paymentReview"]
+                        self.assertTrue(review["ready"])
+                        self.assertEqual(len(fixture.posts), index)
+                        proposal = review["proposal"]
+                        count = term - deferred
+                        final = f"{final_year}-{final_month}"
+                        self.assertEqual((proposal["total"], proposal["deferred"], proposal["actual"],
+                                          proposal["firstDue"], proposal["finalDue"]), (term, deferred, count, first, final))
+                        applied = workspace.apply_payment(review["id"])
+                        self.assertTrue(applied["ok"], applied.get("error"))
+                        result = workspace.snapshot()["paymentReview"]["result"]
+                        self.assertEqual((result["state"], result["firstDue"], result["finalDue"]), ("verified", first, final))
+                        self.assertEqual(len(result["schedule"]), count * components)
+                        self.assertEqual((result["net"], result["gst"], result["variance"]["difference"]),
+                                         (f"{net * count:,.2f}", f"{gst * count:,.2f}", variance))
+                        self.assertFalse(workspace.apply_payment(review["id"])["ok"])
+                        self.assertEqual(len(fixture.posts), index + 1)
+
+    def test_payment_creation_rejects_unsupported_term_before_submission(self):
+        self.reader.set_term(36)
+        plan = self.plan()
+        with patch("payment_setup.PAYMENT_CREATION_CONFIGURATIONS", PAYMENT_CONFIG_SAMPLE):
+            with self.assertRaisesRegex(APIError, "Supported terms are 12, 24, 48 and 60 months"):
+                execute_payment(self.reader, plan, plan.approval, self.journal)
+        self.assertEqual(self.reader.posts, [])
+
     def test_desktop_requires_manual_reload_review_then_consumes_the_exact_approval(self):
         patcher = patch("contract_workspace.known_status_account", lambda profile: profile == PROFILE)
         patcher.start()
@@ -419,10 +507,10 @@ class PaymentsTest(unittest.TestCase):
         self.assertFalse(bridge.respond({**request, "kind": "management-fee"})["ok"])
         self.assertFalse(bridge.respond(bridge.decode(APP_PAGE, json.dumps({**request, "kind": INSURANCE})))["ok"])
         self.assertIsNone(bridge.decode(APP_PAGE, json.dumps({"id": 2, "op": "apply_payment", "body": {}})))
-        with patch("payment_setup.PROVED_CONFIGURATIONS", {}):
+        with patch("payment_setup.PAYMENT_CREATION_CONFIGURATIONS", {}):
             self.assertTrue(bridge.respond(bridge.decode(APP_PAGE, json.dumps(request)))["ok"])
             self.assertFalse(workspace.snapshot()["paymentReview"]["ready"])
-        with patch("payment_setup.PROVED_CONFIGURATIONS", PROVED_SAMPLE):
+        with patch("payment_setup.PAYMENT_CREATION_CONFIGURATIONS", PAYMENT_CONFIG_SAMPLE):
             reviewed = bridge.respond(bridge.decode(APP_PAGE, json.dumps(request)))["state"]["paymentReview"]
             self.assertTrue(reviewed["ready"])
             self.assertNotIn("body", reviewed["proposal"])

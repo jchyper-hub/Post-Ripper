@@ -49,20 +49,13 @@ def read_ecm_sources(reader, billing_dates_confirmed):
     if any(not record_id(contract.get(key)) or record_id(quote.get(key)) != record_id(contract.get(key))
            for key in ("quote_id", "driver_id", "client_id")):
         raise IdentityError("The quote and contract identifiers disagree.")
-    review = capture_ecm_review(reader, contract, quote)
-    if not review["payrollVerified"] and not billing_dates_confirmed:
-        raise APIError("Confirm the Lease billing dates against payroll before preparing an update.")
-    return contract, quote, review
-
-
-def reviewed_snapshot(reader, contract, quote, review):
     before = budget_snapshot(reader)
     if before["contract"] != fields(contract, CONTRACT_FIELDS):
         raise APIError("The contract changed while preparing the update.")
-    # Recompute the review from the fresh sources before binding the request to its baseline.
-    if capture_ecm_review(reader, contract, quote) != review:
-        raise APIError("The ECM assessment changed while preparing the update.")
-    return before
+    review = capture_ecm_review(reader, contract, quote, lease_snapshot=before)
+    if not review["payrollVerified"] and not billing_dates_confirmed:
+        raise APIError("Confirm the Lease billing dates against payroll before preparing an update.")
+    return quote, review, before
 
 
 def make_ecm_plan(reader, before, update, date_source):
@@ -83,11 +76,10 @@ def make_ecm_plan(reader, before, update, date_source):
 
 
 def prepare_budget_update(reader, period, *, billing_dates_confirmed=False):
-    contract, quote, review = read_ecm_sources(reader, billing_dates_confirmed)
+    _, review, before = read_ecm_sources(reader, billing_dates_confirmed)
     _, updates = scoped_ecm_updates(review, period, "period")
     if not updates:
         raise APIError("The nominated period has no eligible Lease budget change.")
-    before = reviewed_snapshot(reader, contract, quote, review)
     return make_ecm_plan(reader, before, updates[0], review["dateSource"]), before, updates[0]
 
 
@@ -116,11 +108,10 @@ class EcmBatch:
 
 
 def prepare_ecm_batch(reader, period, scope, *, billing_dates_confirmed=False):
-    contract, quote, review = read_ecm_sources(reader, billing_dates_confirmed)
+    quote, review, before = read_ecm_sources(reader, billing_dates_confirmed)
     targets, updates = scoped_ecm_updates(review, period, scope)
     if not updates:
         raise APIError("The saved ECM and clearing amounts already match this selection.")
-    before = reviewed_snapshot(reader, contract, quote, review)
     plans = [make_ecm_plan(reader, before, update, review["dateSource"]) for update in updates]
     return EcmBatch(scope, targets, updates, plans, before, record_id(quote["quote_id"]), review["dateSource"])
 
@@ -251,9 +242,12 @@ def held_ecm_batch(directory, plan):
 
 def verify_target_pair(reader, plan, snapshot):
     period, item = plan.payload["billing_period"], plan.payload["billing_period_item_no"]
-    budgets = {code: [fields(row, BUDGET_FIELDS) for row in reader.budgets(plan.contract_id, code, period=period)]
-               for code in reader.ECM_CLASSES}
-    for code in reader.ECM_CLASSES:
+    budgets = {code: [] for code in reader.ECM_CLASSES}
+    for row in reader.budgets(plan.contract_id, None, period=period):
+        code = row.get("posting_class_code")
+        if isinstance(code, str) and code in budgets:
+            budgets[code].append(fields(row, BUDGET_FIELDS))
+    for code in budgets:
         actual = row_at({"budgets": budgets}, code, period, item)
         expected = row_at(snapshot, code, period, item)
         amounts = ("amount_net", "amount_gst")
@@ -271,12 +265,11 @@ def execute_ecm_batch(reader, batch, approval, directory):
         legacy = read_marker(journal_path(directory, first, "ecm"))
         if (legacy and legacy["state"] in ("pending", "reconciliation_required")) or held_ecm_batch(directory, first):
             raise APIError("Reconcile the earlier Lease budget update before making another request.")
-        _, quote, review = read_ecm_sources(reader, batch.date_source == "Saved Lease billing dates")
+        quote, review, current = read_ecm_sources(reader, batch.date_source == "Saved Lease billing dates")
         targets, updates = scoped_ecm_updates(review, batch.targets[0]["period"], batch.scope)
         if (targets, updates, record_id(quote["quote_id"]), review["dateSource"]) != (batch.targets, batch.updates,
                                                                                      batch.quote_id, batch.date_source):
             raise APIError("The ECM calculation or confirmed pay dates changed. Refresh and review the update again.")
-        current = budget_snapshot(reader)
         if snapshot_version(current) != snapshot_version(batch.before):
             raise APIError("The saved Contract, Lease or Payments changed. Refresh and review the update again.")
         previous = read_marker(marker)

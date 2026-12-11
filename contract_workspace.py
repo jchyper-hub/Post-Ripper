@@ -10,16 +10,19 @@ from uuid import uuid4
 
 from app_settings import Profile, SettingsError
 from catch_e_client import APIError, CatchEClient, CatchEConnectionError, IdentityError, identifier
-from catch_e_rate_limit import catch_e_pacing, limiter_for
+from catch_e_metrics import measure_api_workflow
+from catch_e_rate_limit import RateLimitWait, catch_e_pacing, limiter_for
 from contract_setup import (CYCLES, PAYMENT_GROUPS, billing_coverage, build_review, calendar_date, normalize_inputs,
                             known_status_account, record_id, reference_prefill, schedule_rows)
-from core_setup import (AFTER_LEASE, BEFORE_LEASE, BILLING_FIELDS, CORE_STEPS, CONTRACT_FIELDS, ProofReader,
+from core_setup import (capture_core_before_apply, initial_billing_draft, AFTER_LEASE, BEFORE_LEASE, BILLING_FIELDS, CORE_STEPS, CONTRACT_FIELDS, ProofReader,
                         apply_core, execute, fields, fingerprint, in_billing_count_scope, preview_billing_count, preview_core)
 from credentials import CredentialError, load_saved_login
 from ecm_budget_update import EcmProofReader, execute_ecm_batch, prepare_ecm_batch, reconcile_ecm_batch
 from ecm_review import capture_ecm_review
-from payment_setup import (INSURANCE, PAYMENT_OPERATIONS, check_other_attempt, execute_payment, in_proved_scope, inspect_payment,
-                           FRESH_CONTRACT_FIELDS, matching_headers, payment_lock, payment_plan, preview_payment, verify_core)
+from payment_setup import (FRESH_CONTRACT_FIELDS, INSURANCE, PAYMENT_OPERATIONS, check_other_attempt, execute_payment,
+                           in_payment_creation_scope, inspect_payment, matching_headers, payment_lock, payment_plan,
+                           preview_payment, unsupported_payment_term, verify_core)
+from payment_variance_review import review_variances
 from payroll_advice import excel_workbook, export_pdf, lease_advice, workbook_digest
 
 
@@ -141,9 +144,11 @@ class ContractWorkspace:
                     "ecmReview": deepcopy(self._ecm_review), "ecmUpdate": deepcopy(self._ecm_update),
                     "payrollReview": deepcopy(self._payroll_review)}
 
-    def _start(self, action):
+    def _start(self, action, *, metrics_name=None):
         if not self._operation.acquire(blocking=False):
             raise APIError("Wait for the current Catch-e request to finish.")
+        self._metrics = measure_api_workflow(metrics_name or action)
+        self._metrics.__enter__()
         with self._lock:
             self._busy = action
             self._version += 1
@@ -152,7 +157,11 @@ class ContractWorkspace:
         with self._lock:
             self._busy = None
             self._version += 1
-        self._operation.release()
+        try:
+            self._metrics.__exit__(None, None, None)
+        finally:
+            self._metrics = None
+            self._operation.release()
 
     def sign_in(self, values, password=None, *, use_saved=False):
         self._start("sign_in")
@@ -345,12 +354,20 @@ class ContractWorkspace:
             final = summary.get("final", {})
             rows = setup_rows(contract, billing_structure, cycle_label(contract_cycle), cycle_label(quote_cycle),
                               final.get("billing_date") if isinstance(final, dict) else None)
-            billing_check = billing_coverage(billing_structure.get("periodic_start_date"), contract.get("contract_end"),
-                                              verified_cycle, billing_structure.get("periodic_billings"),
-                                              final.get("billing_date") if isinstance(final, dict) else None)
-            if billing_check and verified_cycle == "fortnightly" and billing_structure.get("billing_interval") != verified_cycle:
-                billing_check = {**billing_check, "state": "review", "count": None, "final": None, "next": None,
-                                 "message": "The saved billing interval does not match the linked quote."}
+            billing_started = billing.get("billing_started_flag", billing.get("billing_started")) if billing else None
+            fresh_monthly = (billing_started == "no" and billing.get("previous_period") == 0 and arrangements == []
+                             and billing_structure.get("billing_interval") == "monthly"
+                             and initial_billing_draft(contract, billing_structure))
+            if fresh_monthly and verified_cycle in CYCLES:
+                billing_check = {"state": "initial", "message": "Monthly is the Catch-e starting frequency. "
+                                 f"Review setup to use the linked quote's billing frequency ({cycle_name(verified_cycle)})."}
+            else:
+                billing_check = billing_coverage(billing_structure.get("periodic_start_date"), contract.get("contract_end"),
+                                                  verified_cycle, billing_structure.get("periodic_billings"),
+                                                  final.get("billing_date") if isinstance(final, dict) else None)
+                if billing_check and verified_cycle == "fortnightly" and billing_structure.get("billing_interval") != verified_cycle:
+                    billing_check = {**billing_check, "state": "review", "count": None, "final": None, "next": None,
+                                     "message": "The saved billing interval does not match the linked quote."}
             labels = {"finance": "Finance", "management-fee": "Management Fee", "comprehensive-insurance": "Comprehensive Insurance", "finance-principal-interest": "Finance Principal / Interest", "roadside-assistance": "Roadside Assistance", "sundry-payment": "Sundry Payment"}
             payment_view = None if arrangements is None else [{"id": str(item["contract_payment_structure_id"]),
                 "type": labels.get(str(item.get("payment_type")), text(item.get("payment_type")) or "Unlabelled"),
@@ -366,7 +383,7 @@ class ContractWorkspace:
                       "employerId": client_id, "vehicle": vehicle, "registration": text(contract.get("reg_no")),
                       "term": text(contract.get("term")), "rows": rows, "arrangements": payment_view, "issues": issues,
                       "insuranceFollowUp": insurance_follow_up, "billingCheck": billing_check,
-                      "billingStarted": (billing.get("billing_started_flag", billing.get("billing_started")) if billing else None),
+                      "billingStarted": billing_started,
                       "inputs": {"settlementDate": valid_date(contract.get("contract_start")),
                                  "billingDate": valid_date(billing_structure.get("periodic_start_date")),
                                  "financeReference": reference_prefill(contract.get("finance_ref"))}}
@@ -476,7 +493,7 @@ class ContractWorkspace:
                     if current:
                         correction = prepared.get("billingCorrection")
                         if correction:
-                            fresh = reader.capture()
+                            fresh = capture_core_before_apply(reader)
                             if not in_billing_count_scope(fresh) or preview_billing_count(reader, fresh, self._core_journal) != correction:
                                 raise APIError("The Billing correction changed. Prepare a fresh review.")
                             current = execute(reader, correction, fresh, correction.approval, self._core_journal)
@@ -518,6 +535,11 @@ class ContractWorkspace:
                     self._record_core_step(result, operation, current)
                 with self._lock:
                     result["state"] = "Core setup verified" if calendar_date(result.get("financeEnd")) else "Finance End needs verification"
+            except RateLimitWait:
+                with self._lock:
+                    self._review, self._core_review = review, prepared
+                    result["state"] = "Waiting for Catch-e cooldown"
+                return {"ok": False, "resumeAfterCooldown": True}
             except (APIError, OSError) as error:
                 with self._lock:
                     result["state"] = "Core setup stopped"
@@ -587,6 +609,12 @@ class ContractWorkspace:
                         self._clear_contract()
                         result["state"] = "Finance End needs verification"
                 return {"ok": True}
+            except RateLimitWait:
+                with self._lock:
+                    self._lease_resume = prepared
+                    result["state"] = "Waiting for Catch-e cooldown"
+                    result["verified"] = result["verified"][:len(BEFORE_LEASE)]
+                return {"ok": False, "resumeAfterCooldown": True}
             except (APIError, OSError) as error:
                 with self._lock:
                     self._clear_contract()
@@ -692,6 +720,21 @@ class ContractWorkspace:
         finally:
             self._finish()
 
+    def review_payment_variances(self, contract_id, source_version):
+        self._start("review_payment_variances")
+        try:
+            reader, record = self.reader, self._record
+            if not reader or not record or (record["id"], record["sourceVersion"]) != (contract_id, source_version):
+                raise APIError("Load the contract before reviewing payment variances.")
+            contract = reader.entity("contract", contract_id)
+            quote = self._linked_quote(reader, contract)
+            results = review_variances(reader, contract_id, quote)
+            return {"ok": True, "paymentVariances": results}
+        except APIError as error:
+            return {"ok": False, "error": str(error)}
+        finally:
+            self._finish()
+
     def review_payroll(self, contract_id, source_version, choose_input):
         self._start("review_payroll")
         try:
@@ -782,14 +825,15 @@ class ContractWorkspace:
                     check_other_attempt(plan, self._payment_journal)
             reviewed = {"id": uuid4().hex, "sourceVersion": source_version, "contractId": contract_id,
                         "type": operation, "result": result, "ready": False}
-            supported = in_proved_scope(plan)
+            supported = in_payment_creation_scope(plan)
             if not result:
                 reviewed["ready"] = supported
                 reviewed["proposal"] = preview_payment(plan, current)
                 for key in ("method", "path", "body"):
                     del reviewed["proposal"][key]
                 if not supported:
-                    reviewed["notice"] = "This payment configuration still requires a controlled Catch-e proof."
+                    reviewed["notice"] = (unsupported_payment_term(operation, plan.expected["term"])
+                                          or "This payment configuration still requires a controlled Catch-e proof.")
             with self._lock:
                 if self._record is not record or self.reader is not reader or self._version != version:
                     raise APIError("The selected contract changed during the payment review.")

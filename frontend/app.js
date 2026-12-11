@@ -10,6 +10,8 @@
   let activeOperation = null;
   let operationStarted = 0;
   let cooldownUntil = 0;
+  let pausedOperation = null;
+  let varianceSource = null;
   let profileInitialized = false;
   let initialStateReceived = false;
   let formOpen = true;
@@ -35,6 +37,7 @@
     apply_setup:'Applying approved setup…', confirm_lease:'Refreshing Catch-e after the Lease change…',
     review_payment:'Checking payment sources and arrangements…', apply_payment:'Creating the arrangement and verifying the schedule…',
     review_ecm:'Reading FBT years and saved ECM budgets…', preview_ecm_update:'Checking the selected Lease budget periods…',
+    review_payment_variances:'Reading saved payment variances…',
     review_payroll:'Preparing payroll advice…', save_payroll_pdf:'Exporting reviewed Payroll Advice PDF…',
     apply_ecm_update:'Applying and verifying the selected Lease budget changes…'
   };
@@ -75,6 +78,8 @@
     if (elapsed) cooldownUntil = 0;
     const formatted = Math.floor(remaining / 60) + 'm ' + String(remaining % 60).padStart(2, '0') + 's';
     showError('catch-e-cooldown', remaining ? 'Catch-e requests paused. Try again in ' + formatted + '.' : '');
+    el('resume-catch-e').hidden = !pausedOperation;
+    el('resume-catch-e').disabled = active;
     return elapsed;
   }
   function formatDate(value) {
@@ -264,7 +269,7 @@
     const lines = table.createTBody();
     for (const line of schedule) {
       const row = lines.insertRow();
-      const component = insurance ? [insuranceComponents[insuranceClassCodes[line.classId]] || display(line.classId)] : [];
+      const component = insurance ? [insuranceComponents[line.classCode || insuranceClassCodes[line.classId]] || display(line.classId)] : [];
       for (const value of [display(line.period), formatDate(line.date), ...component, line.net ?? 'Unavailable',
                            line.gst ?? 'Unavailable', display(line.status)]) cell(row, value);
     }
@@ -374,13 +379,14 @@
     if (panel.hidden) return;
     const financeDone = state.verifiedPayments.includes('finance');
     const feeDone = state.verifiedPayments.includes('management-fee');
+    const insuranceUnknown = record.insuranceFollowUp === 'check-insurer';
     const insuranceRequired = record.insuranceFollowUp === 'provider-arranged';
     const insuranceDone = state.verifiedPayments.includes('comprehensive-insurance');
     const insuranceNext = insuranceRequired && !insuranceDone;
     const inReview = !!payment && !payment.result;
     panel.hidden = inReview && !payment.notice;
     const title = !leaseConfirmed ? 'Confirm Lease Overridden' : !financeDone ? 'Next · Finance payments'
-      : !feeDone ? 'Next · Management Fee' : insuranceNext ? 'Next · Comprehensive Insurance' : 'Payments complete';
+      : !feeDone ? 'Next · Management Fee' : insuranceNext ? 'Next · Comprehensive Insurance' : insuranceUnknown ? 'Insurance needs review' : 'Payment schedules verified';
     const note = !leaseConfirmed ? 'In Catch-e, open Lease → Vary, untick Overridden and select Save.'
       : !financeDone ? 'Review the Finance arrangement and its payment schedule.'
         : !feeDone ? 'Finance is verified. Review the Management Fee arrangement.'
@@ -389,7 +395,7 @@
               : 'Finance and Management Fee schedules are verified.';
     setText('manual-title', title);
     setText('manual-instructions', note);
-    panel.classList.toggle('workflow-complete', feeDone && !insuranceNext);
+    panel.classList.toggle('workflow-complete', feeDone && !insuranceNext && !insuranceUnknown);
     el('reload-contract').hidden = true;
     el('confirm-payment-lease').hidden = leaseConfirmed;
     el('confirm-payment-lease').disabled = busy;
@@ -452,6 +458,23 @@
         ['First billing', 'Billings', 'Pre-tax deduction', 'LCC included', 'Post-tax ECM', 'Total deductions', 'Lease invoice'],
         advice.rates.map(rate => [formatDate(rate.from), rate.count, dollars(rate.preTax), dollars(rate.lcc),
           dollars(rate.postTax), dollars(rate.total), dollars(rate.invoice)])), actions);
+    }
+  }
+
+  function showPaymentVariances(results) {
+    const view = el('payment-variance-values');
+    view.replaceChildren();
+    for (const result of results) {
+      const section = document.createElement('section');
+      cell(section, paymentLabels[result.kind], 'h3');
+      const variance = result.variance;
+      if (variance) section.appendChild(facts([['Life billing budget', '$' + variance.budget],
+        ['Life payments', '$' + variance.payments], ['Net variance', variance.difference]]));
+      if (result.notice) cell(section, result.notice, 'p');
+      if (result.adjustments.length) section.appendChild(ecmTable('Proposed net budget adjustments',
+        ['From', 'Through', 'Billings', 'Per billing'],
+        result.adjustments.map(row => [formatDate(row.from), formatDate(row.through), row.count, row.netChange])));
+      view.appendChild(section);
     }
   }
 
@@ -611,7 +634,8 @@
     const signature = JSON.stringify([check, increaseReady, canReview]);
     if (signature === renderedBilling) return;
     renderedBilling = signature;
-    const labels = {verified:'Verified', adjustment:'Additional billing needed', review:'Review required', unsupported:'Check unavailable'};
+    setText('billing-coverage-title', check.state === 'initial' ? 'Initial billing' : 'Final billing check');
+    const labels = {initial:'Initial setup', verified:'Verified', adjustment:'Additional billing needed', review:'Review required', unsupported:'Check unavailable'};
     setText('billing-coverage-state', increaseReady ? 'Increase ready for approval' : labels[check.state]);
     setText('billing-coverage-note', increaseReady ? 'Post Ripper will increase periodic billings from ' + check.savedCount +
       ' to ' + check.count + ' and add the final invoice on ' + formatDate(check.final) + ' once you approve.'
@@ -708,6 +732,13 @@
     if (el('core-approval').open && (!matches || !state.review?.coreReady || state.review.id !== approvalReview)) el('core-approval').close();
     const payment = matches && state.paymentReview?.sourceVersion === record.sourceVersion ? state.paymentReview : null;
     renderPayment(payment, networkBusy);
+    el('payment-variance-preview').hidden = !matches;
+    el('review-payment-variances').disabled = networkBusy || !matches;
+    if (varianceSource !== (matches ? record.sourceVersion : null)) {
+      varianceSource = matches ? record.sourceVersion : null;
+      el('payment-variance-values').replaceChildren();
+      showError('payment-variance-error', '');
+    }
     renderEcm(matches ? record : null, networkBusy);
     renderPayroll(matches ? record : null, busy, networkBusy);
     el('payment-actions').hidden = !state.paymentsEnabled;
@@ -742,6 +773,22 @@
   function profile() {
     return {environment:el('profile-environment').value, client_id:el('profile-client').value.trim(), username:el('profile-username').value.trim()};
   }
+  async function resumeAfterCooldown() {
+    if (active || !pausedOperation) return;
+    const pending = pausedOperation;
+    if (pending.contractId !== el('contract-id').value.trim() || pending.contractId !== state?.contract?.id) {
+      pausedOperation = null;
+      renderCooldown();
+      return;
+    }
+    if (cooldownUntil) {
+      render((await send({op:'get_state'})).state);
+      if (cooldownUntil || active || pausedOperation !== pending) return;
+    }
+    pausedOperation = null;
+    run(pending.operation, pending.errorId);
+  }
+
   async function run(operation, errorId) {
     if (active) return;
     if (cooldownUntil > performance.now() && busyLabels[operation.op] && operation.op !== 'save_payroll_pdf') {
@@ -753,6 +800,9 @@
     let focus = null;
     try {
       const reply = await send(operation);
+      if (reply.resumeAfterCooldown && reply.state.contract) {
+        pausedOperation = {operation, errorId, contractId:reply.state.contract.id};
+      }
       if (Object.hasOwn(operation, 'password')) operation.password = null;
       if (operation.op === 'review_setup' && reply.ok && reply.state.review?.sourceVersion === operation.sourceVersion) {
         acceptedReview = reply.state.review.id;
@@ -780,6 +830,8 @@
         showError('ecm-notice', reply.notice);
         focus = 'ecm-title';
       }
+      if (operation.op === 'review_payment_variances' && reply.ok && reply.state.contract?.id === el('contract-id').value.trim())
+        showPaymentVariances(reply.paymentVariances);
       if (operation.op === 'review_payroll' && reply.ok && reply.state.payrollReview) focus = 'payroll-title';
       if (operation.op === 'save_payroll_pdf' && reply.ok && reply.notice) showError('payroll-notice', reply.notice);
       if (['review_payment', 'apply_payment'].includes(operation.op) && reply.ok && reply.state.paymentReview?.result) {
@@ -902,6 +954,10 @@
     if (!record || record.id !== el('contract-id').value.trim()) return;
     run({op:'review_ecm', contractId:record.id, sourceVersion:record.sourceVersion}, 'ecm-error');
   });
+  el('review-payment-variances').addEventListener('click', () => {
+    const record = state?.contract;
+    if (record) run({op:'review_payment_variances', contractId:record.id, sourceVersion:record.sourceVersion}, 'payment-variance-error');
+  });
   el('choose-payroll').addEventListener('click', () => {
     const record = state?.contract;
     if (!record) return;
@@ -996,9 +1052,13 @@
     run({op:'review_setup', contractId:record.id, sourceVersion:record.sourceVersion, inputs}, 'review-error');
   });
 
+  el('resume-catch-e').addEventListener('click', () => resumeAfterCooldown().catch(error => showError('catch-e-cooldown', error.message)));
   if (bridge) {
     send({op:'get_state'}).then(reply => render(reply.state)).catch(error => showError('connection-error', error.message));
-    setInterval(() => { if (renderCooldown()) render(); }, 1000);
+    setInterval(() => {
+      if (renderCooldown()) render();
+      if (pausedOperation && !cooldownUntil) resumeAfterCooldown().catch(error => showError('catch-e-cooldown', error.message));
+    }, 1000);
     let checkingProgress = false;
     setInterval(async () => {
       if (!active || !busyLabels[activeOperation] || checkingProgress) return;

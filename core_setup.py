@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
+from catch_e_rate_limit import RateLimitWait
 from catch_e_client import APIError, CatchEClient, IdentityError, identifier, invalid_number, strict_object
 from contract_setup import (CYCLES, billing_coverage, calendar_date, integer, known_status_account, next_month, record_id,
                             registration_anniversary, valid_reference)
@@ -30,6 +31,7 @@ BILLING_FIELDS = ("billing_interval periodic_start_date payment_method initial_b
 BUDGET_FIELDS = ("id contract_id posting_class_id posting_class_code billing_period billing_period_item_no "
                  "billing_type_flag billing_interval billing_date payment_method amount_net amount_gst status_flag").split()
 BILLING_PATH = "/fm/contract/billing/edit"
+INITIAL_BILLING_REQUIRED = "Complete initial Billing setup first. Use Review setup to save the linked quote's billing frequency."
 BILLING_KEYS = {"contract_id", "posting_map_id", "term", "contract_start", "start_periodic",
                 "billing_interval", "billing_deferred", "payment_method"}
 BILLING_COUNT_KEYS = BILLING_KEYS | {"contract_end", "periodic_billings"}
@@ -58,6 +60,11 @@ def fields(record, keys):
 
 def unset(value):
     return value in (None, "", "0000-00-00")
+
+
+def initial_billing_draft(contract, billing):
+    return all(unset(value) for value in (contract.get("contract_start"), contract.get("contract_end"),
+                                          billing.get("periodic_start_date")))
 
 
 @dataclass(frozen=True)
@@ -218,7 +225,7 @@ def make_plan(reader, before, operation, *, settlement=None, first_billing=None,
     if record_id(c.get("contract_id")) != reader.contract_id:
         raise IdentityError("The proof source belongs to another contract.")
     if operation in ("status", "billing"):
-        if any(not unset(c[key]) for key in ("contract_start", "contract_end")) or not unset(before.billing["periodic_start_date"]):
+        if not initial_billing_draft(c, before.billing):
             raise APIError("The contract already has setup dates. Select a fresh unbilled proof record.")
     elif operation in ("vehicle", "finance"):
         settlement = calendar_date(c["contract_start"])
@@ -370,6 +377,8 @@ def billing_marker(directory, plan):
 
 
 def preview_billing_count(reader, before, directory):
+    if not in_billing_count_scope(before):
+        raise APIError("The billing count correction is outside the supported fortnightly EFT configuration.")
     plan = make_plan(reader, before, "billing_count")
     if core_marker(directory, plan, "billing").get("after") != before.version:
         raise APIError("The current snapshot must match Post Ripper's verified initial Billing Edit.")
@@ -398,6 +407,8 @@ def execute(reader, plan, before, approved, directory, *, after_lease=False):
     path = journal_path(directory, plan)
     record = {"environment": plan.environment, "contractId": plan.contract_id, "operation": plan.operation,
               "approval": approved, "before": before.version, "at": datetime.now(timezone.utc).isoformat(), "state": "pending"}
+    if after_lease:
+        record["beforeLeaseBinding"] = before.lease_binding
     try:
         with path.open("x", encoding="utf-8") as stream:
             json.dump(record, stream)
@@ -408,6 +419,9 @@ def execute(reader, plan, before, approved, directory, *, after_lease=False):
     try:
         try:
             record["httpStatus"] = reader.send_once(plan)
+        except RateLimitWait:
+            path.unlink()
+            raise
         except APIError:
             if reader.verified:
                 try:
@@ -453,24 +467,55 @@ def preview_core(reader, before, inputs, directory, *, guided=False):
             elif not check or check["state"] != "verified":
                 raise APIError("Verify the final periodic billing in Catch-e before continuing.")
         return result
+    status_saved = core_marker(directory, scope, "status").get("after") == before.version
     for operation in CORE_STEPS:
+        if operation == "status" and status_saved:
+            continue
         if journal_path(directory, scope, operation).exists():
             raise APIError("A previous core setup attempt is recorded for this contract. Reconcile it before using Apply again.")
-    status = make_plan(reader, before, "status")
-    approved_status = replace(before, contract={**before.contract, **status.payload})
+    status = None if status_saved else make_plan(reader, before, "status")
+    approved_status = before if status_saved else replace(before, contract={**before.contract, **status.payload})
     billing = make_plan(reader, approved_status, "billing", **options)
     approved_dates = replace(approved_status, contract={**approved_status.contract, "contract_start": options["settlement"]},
                              billing={**approved_status.billing, "periodic_start_date": options["first_billing"]})
     vehicle = make_plan(reader, approved_dates, "vehicle", **options)
     finance = make_plan(reader, approved_dates, "finance", **options)
     return {"target": reader.contract_id, "version": before.version, "options": options,
-            "payloads": {plan.operation: plan.payload for plan in (status, billing, vehicle, finance)}}
+            "payloads": {plan.operation: plan.payload for plan in (status, billing, vehicle, finance) if plan is not None}}
+
+
+def capture_core_before_apply(reader):
+    try:
+        return reader.capture()
+    except APIError as error:
+        if error.status == 429:
+            raise RateLimitWait(0) from error
+        raise
 
 
 def apply_core(reader, reviewed, directory, *, steps=tuple(CORE_STEPS), after_lease=False):
     """Run each pre-approved operation once, yielding only independently verified results."""
-    current = reader.capture()
+    current = capture_core_before_apply(reader)
     matches = current.lease_binding == reviewed.get("leaseBinding") if after_lease else current.version == reviewed["version"]
+    scope = Plan(reader.client_id, reader.profile.environment, reader.contract_id, "status", "", "", {}, current.version)
+    completed = []
+    previous_version = reviewed["version"]
+    for operation in steps:
+        marker = core_marker(directory, scope, operation)
+        if not marker:
+            break
+        if not completed and after_lease:
+            approved_baseline = marker.get("beforeLeaseBinding") == reviewed.get("leaseBinding")
+        elif operation not in reviewed["payloads"]:
+            approved_baseline = marker.get("after") == previous_version
+        else:
+            approved_baseline = marker.get("before") == previous_version
+        if not approved_baseline:
+            raise APIError("A completed core step does not match the approved setup.")
+        completed.append(operation)
+        previous_version = marker.get("after")
+    if completed:
+        matches = core_marker(directory, scope, completed[-1]).get("after") == current.version
     if reader.contract_id != reviewed["target"] or not matches:
         raise APIError("The Catch-e record changed after review. Reload the contract and prepare a fresh review.")
     if after_lease and current.pay_cycle_code == "fortnightly":
@@ -478,6 +523,9 @@ def apply_core(reader, reviewed, directory, *, steps=tuple(CORE_STEPS), after_le
         if not check or check["state"] != "verified":
             raise APIError("Verify the final periodic billing before continuing after Lease Overridden.")
     for operation in steps:
+        if operation in completed:
+            yield operation, current
+            continue
         plan = make_plan(reader, current, operation, **reviewed["options"])
         if plan.payload != reviewed["payloads"][operation]:
             raise APIError(f"The required {CORE_STEPS[operation].lower()} changes differ from the reviewed values.")
