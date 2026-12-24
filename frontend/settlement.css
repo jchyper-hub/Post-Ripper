@@ -1,0 +1,136 @@
+/* In-progress and completed settlements share the same summary. */
+:root{--verified:color-mix(in srgb,var(--good) 9%,var(--surface));--review:color-mix(in srgb,var(--amber) 10%,var(--surface))}
+#stages li{min-height:clamp(33px,5.1vh,48px);padding-block:5px}
+#stages li+li{margin-top:1px}
+#stages li[data-status=review],summary[data-status=review]{color:var(--amber)}
+[data-status=review] .marker{background:var(--amber);color:var(--surface)}
+[data-status=review] .marker:before{content:"!";font-weight:700}
+#stages li[data-status=unused] span:last-child:after{display:none}
+#stages li[data-status=unused]{color:var(--muted)}
+#work[data-screen]{--pad:clamp(20px,3.55vw,44px);padding:22px var(--pad) 0;min-height:100%;display:flex;flex-direction:column;font-size:14px;font-variant-numeric:tabular-nums}
+#work[data-screen] :is(#stageStatus,#heading,#tasks),#work[data-screen] #details>.grid,#work[data-screen]:not([data-screen=partial]) #message{display:none}
+#work[data-screen] #details{display:contents}
+#work[data-screen] #details #controls{position:sticky;bottom:0;z-index:2;min-height:66px;margin:auto calc(-1 * var(--pad)) 0;padding:10px var(--pad);background:var(--surface);border-top:1px solid var(--line);gap:10px}
+#work[data-screen] #controls button{height:38px}
+#work[data-screen] #controls #run{margin:0 auto 0 0;gap:6px}
+#controls #run span{display:none}
+#controls #run #runCode{color:var(--muted);font-size:12px;font-weight:500}
+#controls #run #copyRun{border:none;font-size:12px;color:var(--active);padding:0 5px}
+#work[data-screen=running] #run{margin:10px 0;font-size:12px}
+#work[data-screen=running] #runCode{font-size:12px}
+.outcome{gap:14px;margin:0 0 18px}
+.outcome h1{font-size:27px;letter-spacing:-1px}
+#seal{display:grid;place-items:center;width:48px;height:48px;background:var(--verified);color:var(--good);border-radius:50%;flex:none}
+#seal svg{width:28px;height:28px;stroke-width:2.4}
+[data-screen=running] #seal{background:var(--tint);color:var(--active)}
+[data-screen=review] #seal{background:var(--review);color:var(--amber)}
+[data-screen=partial] #seal{background:color-mix(in srgb,var(--bad) 9%,var(--surface));color:var(--bad)}
+.contractLine{font-size:13px;color:var(--muted);gap:6px;margin-top:4px}
+.contractLine strong{color:var(--ink);font-weight:600;user-select:all}
+#copyContract{padding:0;height:21px;width:23px}
+#copyContract svg{width:15px}
+#elapsed{margin-left:auto;text-align:right;white-space:nowrap}
+#elapsed strong{font-size:17px;justify-content:end;gap:6px}
+#overview small,#payCount{font-size:12px}
+#vehicleSummary,.feedTitle,#checks details>div{background:var(--bg)}
+#vehicleSummary,#feedBox{border-radius:12px;border:1px solid var(--line)}
+#vehicleSummary{padding:14px 18px}
+#vehicleSummary svg,.feedTitle svg{color:var(--active)}
+#vehicleSummary .row{flex-wrap:wrap;gap:8px}
+#vehicleName{font-size:15px;letter-spacing:-.25px;overflow-wrap:anywhere}
+#plate,#treatment{border-radius:5px;font-size:11px;letter-spacing:.3px;font-weight:700;padding:3px 8px;text-transform:uppercase}
+#plate{background:var(--surface);border:1px solid var(--line);color:var(--muted)}
+#treatment{margin-left:auto;background:var(--tint);color:var(--active)}
+#facts{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);display:grid;grid-template-columns:1.07fr 1.1fr 1fr .71fr 1fr;gap:10px}
+#facts strong{display:block;margin-top:3px;font-weight:570;overflow-wrap:anywhere}
+#feedBox,#checks{margin-top:18px}
+#feedBox{overflow:hidden}
+.feedTitle{padding:13px 17px;border-bottom:1px solid var(--line)}
+#overview h2{font-size:16px}
+.feedTitle span{width:7px;height:7px;border-radius:50%;background:var(--active);margin-left:auto;box-shadow:0 0 0 4px var(--tint)}
+#now{background:var(--tint);color:var(--active);padding:13px 18px;min-height:66px;display:grid;align-content:center}
+#now[data-status=done]{background:var(--verified);color:var(--good)}
+#now .marker{width:17px;height:17px}
+#now small:empty{display:none}
+#now small{display:block;margin-top:2px;color:var(--ink)}
+#checks h2{margin-bottom:7px}
+#checks summary{display:flex;align-items:center;gap:10px;min-height:40px;list-style:none;cursor:pointer;border-bottom:1px solid var(--line)}
+#checks summary:hover{background:var(--bg)}
+#checks summary>span:nth-child(2){font-weight:530;color:var(--ink)}
+#checks summary strong{margin-left:auto;font-size:13px;font-weight:560;text-align:right}
+#checks summary svg{display:block;width:15px;color:var(--muted)}
+#checks details[open] summary svg{transform:rotate(90deg)}
+#checks details>div{padding:10px 16px;font-size:13px;overflow:auto}
+#checks table{width:100%;border-collapse:collapse;white-space:nowrap}
+#checks :is(th,td){text-align:right;padding:6px;border-bottom:1px solid var(--line)}
+#checks :is(th,td):first-child{text-align:left}
+#reviewNote{font-size:13px;color:var(--muted);padding-top:9px}
+[data-screen=review] #reviewNote{color:var(--amber);background:var(--review);padding:10px 14px;margin-top:12px;border-radius:8px}
+#details #paySlot{border:0;padding:0;margin:17px 0}
+#paySlot #payChoose{height:auto;min-height:69px;margin-top:8px;background:color-mix(in srgb,var(--accent) 4%,var(--surface));border-color:color-mix(in srgb,var(--accent) 42%,var(--surface))}
+#paySlot #payChoose:is(:hover,.over){background:var(--tint)}
+#paySlot #payChoose svg{width:23px;height:23px}
+#payMeter{width:100%;height:7px;accent-color:var(--accent);margin-top:8px}
+#payAgain{margin-left:auto}
+#payPath,#payAgain{font-size:13px;color:var(--active)}
+#paySlot #payPanel:has(#payChoose[hidden]) #payCount{color:var(--good)}
+#paySlot #payResults .ecmScroll{max-height:none}
+#paySlot #payResults :is(th,td){padding-block:5px}
+#paySlot #payResults td:last-child{background:none}
+#paySlot .doc{border:1px solid var(--line);margin-left:4px;height:29px}
+#paySlot .doc svg{height:23px}
+#paySlot .doc b{bottom:4px}
+#work[data-screen]:has(#payResults:not([hidden])) .outcome{margin-bottom:12px}
+#work[data-screen]:has(#payResults:not([hidden])){padding-top:15px}
+#details #paySlot:has(#payResults:not([hidden])){margin-bottom:6px}
+#controls #payPath{padding-inline:8px}
+#paySlot #payAgain{height:29px}
+#paySlot #payResults{scroll-margin-bottom:70px}
+#work[data-screen]:has(#payResults:not([hidden])) #checks summary{min-height:34px}
+#work[data-screen]:has(#payResults:not([hidden])) :is(#checks,#paySlot){margin-top:10px}
+@media(min-width:821px){
+ body:has(#work[data-screen]) header{padding-right:263px}
+ main:has(#work[data-screen]) #account>.row{position:fixed;right:22px;top:0;min-height:var(--top);z-index:3}
+ main:has(#work[data-screen]) #account>.row :is(h2,svg){display:none}
+ main:has(#work[data-screen]) #account{border-bottom:none}
+}
+@media(max-width:940px){
+ #facts{grid-template-columns:repeat(3,1fr)}
+ .outcome h1{font-size:22px}
+ #work[data-screen] #controls #run{width:100%}
+}
+@media(max-width:680px){
+ #work[data-screen]{--pad:14px;padding-top:15px}
+ .outcome{gap:7px}
+ .outcome h1{font-size:18px;letter-spacing:-.6px}
+ #elapsed strong{font-size:14px}
+ #seal{height:30px;width:30px}
+ #seal svg{height:21px;width:21px}
+ #vehicleSummary{padding:11px}
+ #facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #checks summary{font-size:13px;gap:6px}
+ #checks summary strong{font-size:12px}
+ #work[data-screen] #controls button{font-size:12px;padding-inline:6px}
+ #work[data-screen] #details #controls{gap:5px}
+ #paySlot #payResults{scroll-margin-bottom:120px}
+ #controls #start{min-width:0}
+ #feedBox .feedTitle{padding:9px}
+ #feedBox h2{font-size:14px}
+ #now{padding:10px}
+}
+@media(max-height:660px),(max-width:820px){
+ [data-screen=running] #facts{display:none}
+ [data-screen=running] .outcome{margin-bottom:9px}
+ [data-screen=running] #vehicleSummary{padding:7px 10px}
+ [data-screen=running] #feedBox{margin-top:10px}
+ [data-screen=running] .feedTitle{padding:8px 10px}
+ [data-screen=running] #vehicleName{max-width:60%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+@media(prefers-reduced-motion:no-preference){
+ [data-screen=complete] #seal svg{stroke-dasharray:45;animation:drawTick .5s ease-out}
+ .feedTitle span{animation:statusPulse 1.4s ease-in-out infinite}
+ #overview{animation:arrive .18s ease-out}
+}
+@keyframes drawTick{from{stroke-dashoffset:45}to{stroke-dashoffset:0}}
+@keyframes statusPulse{50%{opacity:.45}}
+@keyframes arrive{from{opacity:0;transform:translateY(5px)}}

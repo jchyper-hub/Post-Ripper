@@ -1,0 +1,16 @@
+# Only ship desktop source, tests, dependencies and build instructions by default.
+/*
+!/.gitignore
+!/*.py
+!/build.ps1
+!/requirements-desktop.txt
+!/README.md
+!/frontend/
+/frontend/*
+!/frontend/*.js
+!/frontend/*.css
+!/frontend/index.html
+!/frontend/fonts/
+/frontend/fonts/*
+!/frontend/fonts/Geist-Variable.woff2
+!/frontend/fonts/OFL.txt
