@@ -149,15 +149,16 @@ def apply(job, contract, snapshot, digest):
         job.save("ecm", state)
         observe("decision", f"ecm_period_{change['billing_period']}", "verified", "all Lease rows, net and GST")
 
-    fbt = job.api.contract_fbt(job.target, ecm.ending(job.start_date))
-    plan["notes"] = list(plan["notes"])
-    for key, label in (("budget_fringe_benefit", "Budget"), ("actual_fringe_benefit", "Actual")):
-        value = money(fbt.get(key))
-        text = "unavailable" if value is None else f"${ecm.cents(value):,.2f}"
-        if value is not None and ecm.cents(value) > 0:
-            plan["reviewFbt"] = True
-        observe("decision", key, text, "first FBT year after ECM")
-        plan["notes"].append(f"{label} fringe benefit for the first FBT year after saving: {text}.")
+    if not plan.get("operating"):
+        fbt = job.api.contract_fbt(job.target, ecm.ending(job.start_date))
+        plan["notes"] = list(plan["notes"])
+        for key, label in (("budget_fringe_benefit", "Budget"), ("actual_fringe_benefit", "Actual")):
+            value = money(fbt.get(key))
+            text = "unavailable" if value is None else f"${ecm.cents(value):,.2f}"
+            if value is not None and ecm.cents(value) > 0:
+                plan["reviewFbt"] = True
+            observe("decision", key, text, "first FBT year after ECM")
+            plan["notes"].append(f"{label} fringe benefit for the first FBT year after saving: {text}.")
     plan["applied"] = True
     plan["updates"] = len(changes)
     observe("decision", "ecm", "verified", f"{len(changes)} paired changes")

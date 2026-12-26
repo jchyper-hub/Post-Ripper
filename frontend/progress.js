@@ -4,7 +4,7 @@
 const progress = (() => {
   const get = id => document.getElementById(id);
   const names = ["Settlement details", "Contract", "Order", "Billing", "Lease", "Vehicle", "Registration Change event",
-    "Finance", "Finance payments", "Management fee", "Comprehensive insurance", "Payment variances", "Employee contribution", "Complete"];
+    "Finance", "Finance payments", "Management fee", "Comprehensive insurance", "Payment variances", "Employee contribution", "Payroll Advice", "Complete"];
   const descriptions = {
     "Settlement details": "Reading your settlement details.",
     "Contract": "Loading the contract and its billing status from Catch-e.",
@@ -90,6 +90,10 @@ const progress = (() => {
     if (description) get("result").textContent = description;
   }
 
+  function pause(paused) {
+    if (active?.dataset.status === (paused ? "working" : "paused")) mark(active, paused ? "paused" : "working");
+  }
+
   function failure(stage) {
     failed.add(stage);
     const name = group(stage);
@@ -139,25 +143,39 @@ const progress = (() => {
     if (Array.from(failed).some(step => group(step) === name)) mark(rows.get(name), "failed");
   }
 
-  function render(phase, skipped = [], ecm = null, pendingEcm = false, insurance = null) {
+  function render(phase, skipped = [], ecm = null, pendingEcm = false, insurance = null, pendingVariance = false) {
+    rows.get("Payroll Advice").children[1].textContent = "Payroll Advice";
     failed.clear();
     confirming = false;
     paymentStage = null;
-    if (phase === "start" || phase === "lease") insuranceSeen = false;
+    if (phase === "start" || phase === "lease") insuranceSeen = insurance === "included";
     const finished = phase === "done" || phase === "partial";
     rows.get("Complete").children[1].textContent = phase === "partial" ? "Incomplete" : "Complete";
     for (const [i, name] of names.entries()) {
-      const beforeLease = phase === "lease" && i < names.indexOf(pendingEcm ? "Employee contribution" : "Lease");
+      const beforeLease = phase === "lease" && i < names.indexOf(pendingEcm ? "Employee contribution" : pendingVariance ? "Payment variances" : "Lease");
       mark(rows.get(name), finished || beforeLease ? "done" : "waiting");
     }
-    for (const item of skipped) failure(item.stage);
+    for (const item of skipped) {
+      failure(item.stage);
+      const affected = item.stage === "Finance" ? ["Finance", "Finance payments"] : [group(item.stage)];
+      for (const name of affected) {
+        const row = rows.get(name);
+        if (!row) continue;
+        row.title = "Skipped";
+        row.setAttribute("aria-label", row.children[1].textContent + ", skipped");
+      }
+    }
+    if ((pendingEcm || pendingVariance) && insurance && insurance !== "included" && !failed.has("Comprehensive insurance"))
+      mark(rows.get("Comprehensive insurance"), "unused");
     if (finished) {
       if (!insuranceSeen && insurance !== "included" && !failed.has("Comprehensive insurance"))
         mark(rows.get("Comprehensive insurance"), "unused");
       const contribution = rows.get("Employee contribution");
+      if (skipped.some(item=>item.stage==="Lease")) mark(rows.get("Payment variances"),"waiting");
       if (ecm?.skip) mark(contribution, "unused");
       else if (!ecm) mark(contribution, "waiting");
       const partial = phase === "partial";
+      mark(rows.get("Payroll Advice"), "waiting");
       show("Complete", phase, partial ? "Setup incomplete" : "Settlement complete");
       if (!partial && ecm?.reviewFbt) {
         mark(contribution, "review");
@@ -165,10 +183,30 @@ const progress = (() => {
       }
     } else {
       if (pendingEcm) show("Employee contribution", "paused", "Review employee contribution");
+      else if (pendingVariance) show("Payment variances", "paused", "Verify adjustment");
       else if (phase === "lease") show("Lease", "paused", "Complete Lease in Catch-e");
       else show(names[0], "current", names[0]);
     }
   }
 
-  return {render, update, failure, stopped};
+  function documents(status, review, partial = false) {
+    const docs = rows.get("Payroll Advice"), end = rows.get("Complete");
+    const pending = status === "pending", skipped = status === "skipped";
+    if (active) active.removeAttribute("aria-current");
+    active = pending ? docs : end;
+    active.setAttribute("aria-current", "step");
+    docs.children[1].textContent = skipped ? "Payroll Advice \u00b7 Skipped" : "Payroll Advice";
+    mark(docs, pending ? "current" : skipped ? "unused" : "done");
+    if (skipped) docs.title = "Skipped";
+    mark(end, partial ? "partial" : pending ? "waiting" : review ? "review" : "done");
+    active.scrollIntoView({block:"nearest"});
+  }
+
+  function processing() {
+    const index = names.findIndex(name => rows.get(name) === active);
+    const complete = names.filter(name => ["done","unused"].includes(rows.get(name).dataset.status)).length;
+    const next = names.slice(index + 1).find(name => rows.get(name).dataset.status === "waiting");
+    return {name:names[index], complete, total:names.length, next, failed:failed.size > 0};
+  }
+  return {render, update, failure, stopped, pause, documents, processing};
 })();

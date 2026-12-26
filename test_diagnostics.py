@@ -20,7 +20,7 @@ class DiagnosticsTests(TestCase):
         self.assertRegex(reply["reference"], r"^PR-\d{4}-\d{4}$")
         report = json.loads((self.folder / (reply["reference"] + ".json")).read_text())
         self.assertEqual(report["reference"], reply["reference"])
-        self.assertEqual(report["version"], "1.2.25")
+        self.assertEqual(report["version"], "1.2.31")
         return report
 
     def reject_finance(self, body):

@@ -1,0 +1,10 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(1,2,31,0), prodvers=(1,2,31,0), mask=63, flags=0, OS=262148, fileType=1, subtype=0, date=(0,0)),
+  kids=[StringFileInfo([StringTable('040904B0', [
+    StringStruct('FileDescription', 'Post Ripper'),
+    StringStruct('ProductName', 'Post Ripper'),
+    StringStruct('FileVersion', '1.2.31.0'),
+    StringStruct('ProductVersion', '1.2.31'),
+    StringStruct('OriginalFilename', 'Post Ripper 1.2.31.exe')
+  ])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])]
+)

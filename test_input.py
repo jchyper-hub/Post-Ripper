@@ -84,6 +84,43 @@ class InputTests(unittest.TestCase):
         self.assertFalse(reply["ok"])
         self.assertFalse(reply["state"]["connected"])
 
+    def test_desktop_options_roundtrip(self):
+        options = dict(self.store.options, landing="quick", remember=False, systemTheme=True)
+        reply = self.workspace.handle(dict(op="options", options=options))
+        self.assertTrue(reply["ok"])
+        self.assertEqual(SettingsStore(self.store.directory).options, options)
+        for invalid in (dict(options, autoOpen=1), dict(options, landing="bad"), {}, None):
+            self.assertFalse(self.workspace.handle(dict(op="options", options=invalid))["ok"])
+        self.assertEqual(SettingsStore(self.store.directory).options, options)
+
+    def test_renewal_preserves_session_only_for_same_account(self):
+        responses = self.responses.copy()
+        self.assertTrue(self.login()["ok"])
+        old = self.workspace.client
+        self.workspace.inputs = INPUTS
+        self.responses.extend(responses)
+        self.assertTrue(self.workspace.handle({"op":"reconnect"})["ok"])
+        self.assertFalse(old.verified)
+        self.assertEqual(self.workspace.inputs, INPUTS)
+        self.now = 3601
+        state = self.workspace.snapshot()
+        self.assertTrue(state["expired"])
+        self.assertIsNone(self.workspace.inputs)
+        self.responses.extend(responses)
+        self.assertTrue(self.workspace.handle({"op":"reconnect"})["ok"])
+        self.assertEqual(self.workspace.inputs, INPUTS)
+        self.now += 3601
+        self.workspace.snapshot()
+        self.responses.extend(responses)
+        self.assertTrue(self.workspace.handle(dict(op="sign_in",profile=dict(PROFILE,username="new"),
+                                                   password="synthetic"))["ok"])
+        self.assertIsNone(self.workspace.inputs)
+
+    def test_default_accent(self):
+        self.assertEqual(self.store.accent, "#155be0")
+        self.store.save(theme="dark")
+        self.assertEqual(SettingsStore(self.store.directory).accent, "#155be0")
+
     def test_appearance(self):
         self.workspace.handle(dict(op="appearance", theme="dark", accent="#abcdef"))
         loaded = SettingsStore(self.store.directory)

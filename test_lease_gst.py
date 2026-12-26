@@ -39,6 +39,47 @@ class LeaseTests(unittest.TestCase):
     def posts(self):
         return [b for _,path,b in self.case.calls if path.endswith("/budgets/update")]
 
+    def test_cent_differences_reconcile_once_and_report_original_rates(self):
+        self.case.ws.handle(dict(op="testing", enabled=True))
+        self.rates.update(FIN=(594.27,59.43), MAINT=(39.61,3.96), INS=(103.04,10.31),
+                          F=(110.60,11.06), MFEE=(13.85,1.38))
+        state = self.start(True)["state"]
+        lines = {row["code"]: row for row in state["report"]["gst_basis"]}
+        self.assertEqual(lines["INS"]["difference"], "0.01")
+        self.assertEqual(lines["MFEE"]["difference"], "-0.01")
+        self.assertEqual(lines["INS"]["rows"], 130)
+        self.start(True)
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.posts()[0]["budgets"], {
+            "INS": dict(amount_net=103.04, amount_gst=10.30),
+            "MFEE": dict(amount_net=13.85, amount_gst=1.39),
+            "FIN": dict(amount_net=594.27, amount_gst=59.42)})
+
+    def test_manual_report_identifies_all_outliers_without_saving(self):
+        self.case.ws.handle(dict(op="testing", enabled=True))
+        self.rates.update(INS=(103.04,10.32), MAINT=(39.61,3.94))
+        state = self.start(False)["state"]
+        self.assertEqual(state["phase"], "lease")
+        lines = {row["code"]: row for row in state["report"]["gst_basis"]}
+        self.assertEqual(lines["INS"]["outcome"], "Manual review")
+        self.assertEqual(lines["INS"]["net"], "103.04")
+        self.assertEqual(lines["INS"]["saved"], "10.32")
+        self.assertEqual(lines["INS"]["rounded"], "10.30")
+        self.assertEqual(lines["MAINT"]["difference"], "-0.02")
+        self.assertFalse(self.posts())
+
+    def test_negative_cent_on_exact_rate(self):
+        self.rates["INS"] = (96.60,9.65)
+        self.start(True)
+        self.assertEqual(self.posts()[0]["budgets"]["INS"]["amount_gst"], 9.66)
+
+    def test_zero_basis_remains_manual_with_diagnostics(self):
+        self.case.ws.handle(dict(op="testing", enabled=True))
+        self.rates = {code:(net,0) for code,(net,_) in self.rates.items()}
+        state = self.start(False)["state"]
+        self.assertEqual(state["report"]["gst_basis"][0]["outcome"], "All GST zero")
+        self.assertFalse(self.posts())
+
     def test_initial_reconciliation_and_restart(self):
         self.start(True)
         self.start(True)

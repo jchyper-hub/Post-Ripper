@@ -10,11 +10,14 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 import os
+from time import monotonic
 
 import run_log
+import recovery
 
+from external_apps import open_external
 from app_settings import Profile, SettingsError, SettingsStore
-from catch_e_client import APIError, CatchEClient, identifier
+from catch_e_client import APIError, CatchEClient, CatchEConnectionError, identifier
 from credentials import CredentialError, load_saved_login
 
 
@@ -61,8 +64,12 @@ class Workspace:
             self.testing = False
             self.store.notice = "Testing Mode preference unavailable. Recording is off."
         self.recording = None
+        self.suspended = None
+        self.last_report = None
+        self.payroll_pending = False
 
     def close(self):
+        self.suspended = self.last_report = self.recording = None
         if self.client:
             self.client.close()
         self.advice = None
@@ -74,13 +81,26 @@ class Workspace:
         if self.client:
             remaining = self.client.expires_at - self.client.clock() if self.client.verified else 0
             if remaining <= 0:
-                self.close()
+                # Keep only in memory. Resume exclusively under the same authenticated profile.
+                self.suspended = (self.client.profile, self.job, self.inputs, self.activity, self.advice,
+                                  self.recording, self.last_report)
+                self.client.close()
+                self.client = self.job = self.inputs = self.advice = self.recording = self.last_report = None
+                self.activity = Activity()
         profile = self.client.profile if self.client else self.store.profile
-        return {"summary": self.activity.snapshot() if self.job else {}, "testing": self.testing, "payrollFolder": self.store.payroll_folder,
+        recoveries, warning = [], False
+        if self.client and (not self.job or self.job.phase in ("start", "partial")):
+            recoveries, warning = recovery.listing(self.store.directory, profile)
+        return {"recoveries": recoveries, "recoveryWarning": warning,
+                "payrollReady": bool(self.job and self.job.payroll_ready),
+                "payrollClosed": bool(self.job and self.job.receipts.get("payroll_closed")),
+                "summary": self.activity.snapshot() if self.job else {}, "testing": self.testing, "payrollFolder": self.store.payroll_folder,
+                "options": self.store.options, "expired": self.suspended is not None,
+                "report": self.recording.summary() if self.recording else self.last_report,
                 "runReference": self.recording.reference if self.recording else None,
                 "runWarning": self.recording.warning if self.recording else None,
                 "phase": self.job.phase if self.job else "start",
-                "ecm": self.job.ecm if self.job and self.job.phase == "done" else None,
+                "ecm": self.job.ecm if self.job and self.job.phase in ("done", "partial") else None,
                 "leaseReason": self.job.lease_reason if self.job else "",
                 "pendingEcm": bool(self.job and self.job.receipts.get("ecm")),
                 "pendingVariance": bool(self.job and self.job.receipts.get("variance")),
@@ -101,15 +121,18 @@ class Workspace:
         try:
             if path.is_symlink() or not (path.is_dir() if kind == "folder" else path.is_file()):
                 raise OSError
-            os.startfile(path)
+            open_external(path)
         except OSError:
             raise APIError("Could not open the saved document or folder. Check the output location.") from None
 
     def connect(self, request):
-        if self.client:
+        reconnect = request["op"] == "reconnect"
+        if self.client and not reconnect:
             raise APIError("Sign out before changing the connection.")
-        profile = Profile.parse(request["profile"])
-        if request["op"] == "sign_in_saved":
+        profile = (self.client.profile if self.client else self.store.profile) if reconnect else Profile.parse(request["profile"])
+        if not profile:
+            raise CredentialError("Sign in before reconnecting.")
+        if request["op"] in ("sign_in_saved", "reconnect"):
             saved = self.saved_login()
             if saved["clientId"] != profile.client_id or saved["catchUsername"] != profile.username:
                 raise CredentialError("Saved login does not match the Client ID and username. Enter the API password.")
@@ -118,11 +141,27 @@ class Workspace:
             password = request["password"]
         client = self.factory(profile)
         client.authenticate(password)
+        try:
+            self.store.save(profile=profile)
+        except Exception:
+            client.close()
+            raise
+        if self.client:
+            self.client.close()
         self.client = client
-        self.store.save(profile=profile)
+        if self.suspended:
+            if self.suspended[0] == profile:
+                _, self.job, self.inputs, self.activity, self.advice, self.recording, self.last_report = self.suspended
+            self.suspended = None
+        if self.job:
+            self.job.api = client
 
     def handle(self, request, progress=lambda message: None, prompt=None):
         op = request["op"]
+        if op in ("reset", "sign_out") and self.recording:
+            if self.recording.data.get("payroll", {}).get("status") == "pending":
+                self.recording.payroll("skipped")
+            self.last_report = self.recording.summary() if op == "reset" else None
         if op in ("reset", "sign_out"):
             self.activity = Activity()
         if op == "start" and (self.job is None or self.job.phase == "start"):
@@ -130,16 +169,38 @@ class Workspace:
             self.recording = run_log.Run(self.store.directory, self.client.profile.environment if self.client else None) if self.testing else None
         if op in ("start", "reset", "sign_out"):
             self.advice = None
+            self.payroll_pending = False
         if op in ("reset", "sign_out"):
             self.recording = None
+        if op in ("payroll", "skip_payroll") and self.recording and self.job and self.job.payroll_ready:
+            run = self.recording
+            started = None
+
+            def timed_progress(message):
+                nonlocal started
+                if started is None:
+                    started = monotonic()
+                progress(message)
+
+            reply = self._handle(request, timed_progress, prompt)
+            advice = reply.get("advice")
+            status = ("failed" if not reply["ok"] else "skipped" if op == "skip_payroll"
+                      else "generated" if advice else "cancelled")
+            run.payroll(status, monotonic() - started if started is not None else 0, advice, reply.pop("failureKind", None))
+            reply["state"] = self.snapshot()
+            return reply
         if op not in ("start", "continue") or not self.recording:
             return self._handle(request, progress, prompt)
-        token = run_log.activate(self.recording)
+        run = self.recording
+        token = run_log.activate(run)
         try:
             run_log.observe("begin", op)
             reply = self._handle(request, progress, prompt)
-            run_log.observe("finish", reply["state"]["phase"] if reply["ok"] else "failed")
-            reply["state"]["runWarning"] = self.recording.warning
+            run_log.observe("finish", reply["state"]["phase"] if reply["ok"] else "failed",
+                            reply["state"].get("payrollReady", False))
+            reply["state"]["runWarning"] = run.warning
+            if self.client:
+                reply["state"]["report"] = run.summary()
             return reply
         finally:
             run_log.deactivate(token)
@@ -147,6 +208,7 @@ class Workspace:
     def _handle(self, request, progress, prompt):
         op = request["op"]
         error = reference = stage = None
+        connection_lost = False
 
         recording = self.recording if op in ("start", "continue") else None
         prompted_error = None
@@ -176,6 +238,22 @@ class Workspace:
             return item
 
         try:
+            if op == "options":
+                self.store.save_options(request["options"])
+                return {"ok": True, "state": self.snapshot()}
+            if op == "reports_folder":
+                directory = self.store.directory / "runs"
+                if not directory.is_dir():
+                    raise APIError("No Testing Mode reports have been saved yet.")
+                open_external(directory)
+                return {"ok": True, "state": self.snapshot()}
+            if op == "skip_payroll":
+                if not self.job or not self.job.payroll_ready:
+                    raise APIError("Finish the settlement before skipping payroll.")
+                self.job.close_payroll()
+                self.payroll_pending = False
+                self.advice = None
+                return {"ok": True, "state": self.snapshot()}
             if op in ("payroll_folder", "payroll_default"):
                 folder = self.choose_folder() if op == "payroll_folder" else ""
                 if folder or op == "payroll_default":
@@ -185,12 +263,15 @@ class Workspace:
                 self.open_advice(request["index"], request["kind"])
                 return {"ok": True, "state": self.snapshot()}
             if op == "payroll":
-                if self.job and self.job.phase != "done":
+                if self.job and not self.job.payroll_ready:
                     raise APIError("Finish or clear the current settlement first.")
                 choose = (lambda: request["selected"]) if "selected" in request else self.choose_payroll
                 advice = payroll_advice.prepare(self.client, choose, progress, self.job, self.store.payroll_folder)
                 if advice:
                     self.advice = advice
+                    if self.job:
+                        self.job.close_payroll()
+                    self.payroll_pending = False
                 return {"ok": True, "advice": advice, "state": self.snapshot()}
             if op == "calculate_ecm":
                 plan = compare_contract(self.client, request["contractId"], progress)
@@ -202,7 +283,7 @@ class Workspace:
                 operation = terminate if op == "terminate" else cancel_quotes
                 message, finished = operation(self.client, request, prompt, progress)
                 return {"ok": True, "finished": finished, "message": message, "state": self.snapshot()}
-            if op in ("sign_in", "sign_in_saved"):
+            if op in ("sign_in", "sign_in_saved", "reconnect"):
                 self.connect(request)
             elif op == "sign_out":
                 self.close()
@@ -229,19 +310,33 @@ class Workspace:
                 if op == "start":
                     if self.job and self.job.phase != "start":
                         raise APIError("Finish or clear the current contract first.")
+                    restore = None
+                    if "resumeKey" in request:
+                        restore = recovery.load(self.store.directory, self.client.profile, request["resumeKey"])
+                        if request["revision"] != restore["revision"]:
+                            raise APIError("This settlement changed. Select it again to resume.")
+                        request = dict(request, inputs=restore["inputs"])
                     values = capture(request["inputs"])
                     self.job = Settlement(self.client, values, self.store.directory)
+                    if restore:
+                        if self.job.path.stem != request["resumeKey"]:
+                            raise APIError("Recovery details do not match this contract.")
+                        self.job.restore = restore
+                        self.job.retry_stage = request["retryStage"] or None
                     self.inputs = dict(request["inputs"], registration=values["registration"])
                 if not self.job:
                     raise APIError("Enter the original details and press Start to resume.")
                 try:
                     with self.activity.track(progress):
-                        self.job.run(op, progress, acknowledge if prompt else None, confirm=prompt)
+                        action = "defer_lease" if op == "continue" and request.get("deferLease") else op
+                        self.job.run(action, progress, acknowledge if prompt else None, confirm=prompt)
                 finally:
                     self.inputs["financeRef"] = self.job.inputs["financeRef"]
+                    self.payroll_pending = self.job.payroll_ready
             elif op != "get_state":
                 raise APIError("Unknown action.")
         except Exception as exc:
+            connection_lost = isinstance(exc, CatchEConnectionError)
             job = self.job if op in ("start", "continue") else None
             stage = job.stage if job else {"sign_in": "Sign in", "sign_in_saved": "Saved login",
                                           "start": "Settlement details"}.get(op, op)
@@ -250,6 +345,11 @@ class Workspace:
                 selected = request["profile"].get("environment")
                 if selected in ("live", "support"):
                     environment = selected
+            if op == "payroll" and self.recording and self.job and self.job.payroll_ready:
+                message = str(exc) if isinstance(exc, APIError) else "Could not prepare payroll advice. Check Excel and the output folder."
+                kind = ("Excel unavailable" if "Excel is required" in message else
+                        "File or output folder" if "folder" in message else "Workbook or Lease verification")
+                return {"ok": False, "error": message, "failureKind": kind, "connectionLost": connection_lost, "state": self.snapshot()}
             # A dismissed prompt propagates the same exception to this handler.
             if prompted_error and prompted_error[0] is exc:
                 reference = prompted_error[1]
@@ -264,6 +364,15 @@ class Workspace:
                 error = stage + " - " + error
             if not reference and recording is None:
                 error += " Local error report could not be saved."
-        return {"ok": error is None, "error": error, "reference": reference, "stage": stage,
-                "state": self.snapshot()}
+        reply = {"ok": error is None, "error": error, "reference": reference, "stage": stage,
+                 "state": self.snapshot()}
+        if connection_lost:
+            reply["connectionLost"] = True
+        if (not error and op in ("reconnect", "sign_in", "sign_in_saved") and self.job
+                and self.job.phase == "done" and not self.payroll_pending):
+            if self.advice:
+                reply["restoredAdvice"] = self.advice
+            else:
+                reply["restoredSkip"] = True
+        return reply
 

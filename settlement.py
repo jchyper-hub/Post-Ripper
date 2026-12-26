@@ -1,4 +1,4 @@
-"""One contract at a time. Store only hashes and operation receipts locally."""
+"""One contract at a time. Keep protected recovery details with atomic operation receipts."""
 from contextlib import contextmanager
 from datetime import date
 from hashlib import sha256
@@ -8,6 +8,8 @@ import os
 from tempfile import NamedTemporaryFile
 
 import ecm
+import recovery
+from recovery import INDEPENDENT, PAYMENT_STAGES
 import ecm_update
 import variance
 from app_settings import known_status_account
@@ -48,6 +50,9 @@ class Settlement:
         self.progress = lambda message: None
         self.skipped = []
         self.acknowledge = None
+        self.protected = self.restore = self.retry_stage = None
+        self.payroll_ready = False
+        self.keep_recovery = False
 
     def step(self, name):
         self.stage = name
@@ -68,6 +73,7 @@ class Settlement:
             if failure is None:
                 raise
             self.skipped.append(failure)
+            self.persist()
             self.api.check_session()
 
     def failed(self, name):
@@ -81,23 +87,40 @@ class Settlement:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 raise APIError("This contract is already being processed in another window.") from None
+            data = {}
             if self.path.exists():
                 try:
                     data = json.loads(self.path.read_text())
                     if not isinstance(data, dict) or not isinstance(data.get("steps"), dict):
                         raise ValueError
+                    protected = data.get("recovery")
+                    if protected and protected.get("owner") != recovery.key(self.api.profile, self.path).hex():
+                        raise APIError("Resume this unfinished settlement under its original Catch-e profile.")
                     self.receipts = data["steps"]
                 except ValueError:
                     raise APIError("Cannot read this contract's recovery record. Check Catch-e before continuing.") from None
+            if self.restore and self.restore["revision"] != digest(data):
+                raise APIError("Settlement changed in another window. Refresh before resuming.")
             yield
+
+    def close_payroll(self):
+        with self.exclusive():
+            if self.receipts.get("complete"):
+                self.keep_recovery = False
+                self.persist()
+            elif self.receipts.get("deductions_ready"):
+                self.save("payroll_closed", True)
 
     def save(self, key, value):
         self.receipts[key] = value
         self.persist()
 
     def persist(self):
+        data = {"steps": self.receipts}
+        if self.keep_recovery:
+            data["recovery"] = recovery.protect(self)
         with NamedTemporaryFile("w", dir=self.path.parent, delete=False) as out:
-            json.dump({"steps": self.receipts}, out)
+            json.dump(data, out)
             out.flush()
             os.fsync(out.fileno())
         os.replace(out.name, self.path)
@@ -156,12 +179,35 @@ class Settlement:
                 progress({"cooldown": seconds, "stage": self.stage})
 
             with self.exclusive(), cooldown_progress(waiting):
-                if action == "start":
-                    self.begin()
-                elif action == "continue" and self.phase == "lease":
-                    self.finish()
-                else:
-                    raise APIError("Start the contract first.")
+                if self.retry_stage and self.retry_stage not in recovery.actions(self.receipts, self.restore["skipped"]):
+                    raise APIError("Select an available recovery action for this settlement.")
+                if self.restore and (self.receipts.get("complete") or self.retry_stage == "Payroll advice"):
+                    self.ecm = self.restore.get("ecm")
+                    self.skipped = [dict(stage=name, reference=None) for name in self.restore["skipped"]]
+                    self.keep_recovery = True
+                    self.restore = None
+                    self.phase = "partial" if self.skipped else "done"
+                    self.payroll_ready = True
+                    self.step("Payroll Advice")
+                    return
+                if self.receipts.get("complete"):
+                    raise APIError("This contract has already been completed on this PC.")
+                try:
+                    if action == "start":
+                        self.begin()
+                    elif action in ("continue", "defer_lease") and self.phase == "lease":
+                        if action == "defer_lease":
+                            if not self.lease_reason or any(self.receipts.get(k) for k in ("lease_gst", "variance", "ecm")):
+                                raise APIError("Verify the pending adjustment before continuing.")
+                            self.skipped.append(dict(stage="Lease", reference=None))
+                            observe("decision", "lease_gst", "deferred", "operator left Lease for later")
+                        self.finish()
+                    else:
+                        raise APIError("Start the contract first.")
+                finally:
+                    self.restore = None
+                    if self.keep_recovery and self.phase != "done":
+                        self.persist()
         except OSError:
             raise APIError("Cannot save local recovery information. Check disk access and the last saved step.") from None
         except (TypeError, ValueError, AttributeError, KeyError, ArithmeticError) as exc:
@@ -176,8 +222,6 @@ class Settlement:
         billing = self.api.billing(self.target)
         if billing.get("billing_started_flag", billing.get("billing_started")) != "no" or billing.get("previous_period") != 0:
             raise APIError("Billing has already started or could not be established. Only unbilled contracts can be set up.")
-        if self.receipts.get("complete"):
-            raise APIError("This contract has already been completed on this PC.")
         structure = billing["billing_structure"]
         fresh = all(unset(v) for v in (contract["contract_start"], contract["contract_end"], structure["periodic_start_date"]))
         if not fresh and not self.receipts.get("billing"):
@@ -186,6 +230,8 @@ class Settlement:
         self.quote = self.api.entity("quote", str(contract["quote_id"]))
         if not matches(self.quote, {k: contract[k] for k in ("driver_id", "client_id")}):
             raise APIError("The linked quote belongs to another driver or client.")
+        if "operating" in (contract.get("fbt_benefit_type"), self.quote.get("fbt_benefit_type")):
+            ecm.eligibility(contract, self.quote)
         cycle = self.api.entity("pay_cycle", str(self.quote["pay_cycle_id"]))
         if not cycle.get("pay_cycle_code") or not record_id(contract["posting_map_id"]) or not contract["term"]:
             raise APIError("Catch-e did not supply the billing cycle, posting map or term.")
@@ -196,7 +242,17 @@ class Settlement:
         if self.receipts.get("target") not in (None, self.billing_key) and self.receipts.get("billing"):
             raise APIError("Resume this contract with the original billing dates and quote.")
         self.billing_body = body
+        if self.receipts.get("target") == self.billing_key:
+            if self.receipts.get("deductions_ready") or self.retry_stage:
+                if self.receipts.get("finance") not in (None, digest(self.inputs["financeRef"])):
+                    raise APIError("Use the Finance reference already saved for this setup.")
+                self.check_recovery(contract, billing)
+                return self.retry_tasks(contract)
+            self.keep_recovery = self.receipts.get("finance") in (None, digest(self.inputs["financeRef"]))
+        elif self.restore:
+            raise IdentityError("The linked quote or billing setup changed. Review the contract.")
         if self.receipts.get("ecm"):
+            self.skipped = [dict(stage=name, reference=None) for name in self.receipts.get("ecm_outstanding", [])]
             if self.receipts.get("finance") != digest(self.inputs["financeRef"]):
                 raise APIError("Use the original Finance reference to resume ECM.")
             self.step("Employee contribution")
@@ -210,6 +266,8 @@ class Settlement:
             saved = digest(contract.get("finance_ref"))
             if saved not in (pending, self.receipts["finance"]):
                 raise IdentityError("Finance reference changed. Review the contract in Catch-e.")
+            if self.restore and saved == pending:
+                self.inputs["financeRef"] = contract["finance_ref"]
             self.receipts.pop("finance_change")
             self.save("finance", saved)
         # Older partial runs retain an explicit null after a rejected payment.
@@ -226,6 +284,7 @@ class Settlement:
             self.step("Order")
             if not (matches(contract, BASELINE_STATUSES) or matches(contract, TARGET_STATUSES)):
                 raise APIError("Order is outside initial setup. Check the selected contract in Catch-e.")
+            self.keep_recovery = True
             self.save("target", self.billing_key)
             with self.stage_action("Order", "Complete Order in Catch-e. OK checks the saved status before Billing."):
                 self.patch(contract, TARGET_STATUSES)
@@ -253,7 +312,18 @@ class Settlement:
         self.step("Lease")
         try:
             contract = self.reconcile_lease(contract, dates, budgets)
-        except variance.ManualLease as error:
+        except APIError as error:
+            if not isinstance(error, variance.ManualLease):
+                if (not self.acknowledge or self.receipts.get("lease_gst") or isinstance(error, IdentityError)
+                        or error.status not in (400, 403, 405, 422)):
+                    raise
+                item = self.acknowledge(self, error, "OK continues with Vehicle and payment schedules. "
+                                        "Variances, ECM and payroll will wait for Lease.")
+                if not item:
+                    raise
+                self.skipped.append(item)
+                self.persist()
+                return self.finish(contract)
             self.lease_reason = str(error)
             observe("decision", "lease_gst", "manual", self.lease_reason)
             self.phase = "lease"
@@ -432,14 +502,14 @@ class Settlement:
         payments = self.payments(contract, recovery)
         if recovery and self.failed("Finance payments"):
             return self.complete()
-        if payments:
+        if payments and not self.failed("Lease"):
             snapshot = self.adjust_variances(payments, contract)
             if not self.process_ecm(contract, snapshot):
                 return
         self.complete()
 
     def process_ecm(self, contract, snapshot):
-        if self.skipped or snapshot is None:
+        if any(item["stage"] not in INDEPENDENT for item in self.skipped) or snapshot is None:
             return True
         self.step("Employee contribution")
         self.ecm = ecm.preview(self.api, contract, self.quote, snapshot, self.billing_body["billing_interval"])
@@ -447,19 +517,89 @@ class Settlement:
             observe("ecm_preview", self.ecm)
             observe("skipped")
             return True
+        if self.skipped:
+            self.receipts["ecm_outstanding"] = [item["stage"] for item in self.skipped]
         return ecm_update.apply(self, contract, snapshot, digest)
 
     def complete(self):
         # Clear a verified variation in the same local commit as completion.
         if self.skipped:
-            if self.receipts.get("variance"):
-                self.save("variance", None)
+            self.receipts.pop("variance", None)
+            if (self.ecm and (self.ecm.get("applied") or self.ecm.get("skip"))
+                    and all(s["stage"] in INDEPENDENT for s in self.skipped)):
+                self.receipts["deductions_ready"] = [s["stage"] for s in self.skipped]
+                self.receipts.pop("ecm", None)
+                self.receipts.pop("ecm_outstanding", None)
+                self.payroll_ready = not self.receipts.get("payroll_closed")
             self.phase = "partial"
         else:
             self.receipts.pop("variance", None)
             self.receipts.pop("ecm", None)
+            self.receipts.pop("deductions_ready", None)
+            self.receipts.pop("ecm_outstanding", None)
+            self.keep_recovery = not self.receipts.get("payroll_closed")
+            self.payroll_ready = self.keep_recovery
             self.save("complete", True)
             self.phase = "done"
+
+    def check_recovery(self, contract, billing):
+        if self.receipts.get("variance") or self.receipts.get("ecm") or self.receipts.get("lease_gst"):
+            raise APIError("Verify the pending Lease update before retrying individual stages.")
+        count, _, dates = check_schedule(contract, billing, self.billing_body)
+        if not matches(contract, TARGET_STATUSES) or count != len(dates) or self.receipts.get("billing") != "saved":
+            raise IdentityError("Check the saved Order and Billing before retrying an individual stage.")
+
+    def retry_tasks(self, contract):
+        ready = self.receipts.get("deductions_ready")
+        if ready and self.restore:
+            self.ecm = self.restore.get("ecm")
+        pending = list(ready or self.restore["skipped"])
+        selected = [self.retry_stage] if self.retry_stage else pending.copy()
+        self.skipped = [dict(stage=name, reference=None) for name in pending]
+        self.keep_recovery = True
+        for name in selected:
+            if name not in pending or name not in INDEPENDENT | PAYMENT_STAGES.keys() | {"Finance"}:
+                raise APIError("Resume the settlement to check this stage and its dependencies.")
+            self.step(name)
+            if name == "Registration change":
+                self.registration_change()
+            elif name in PAYMENT_STAGES:
+                kind = PAYMENT_STAGES[name]
+                if kind == "finance" and self.receipts.get("payment-finance", "absent") is None:
+                    raise APIError("Resume the settlement to review the replacement Finance reference.")
+                existing = self.arrangements()
+                self.payment(payment_entry(kind, self.api, contract, self.quote, self.start_date), existing)
+            else:
+                if name == "Finance":
+                    fields = finance_fields(contract, self.start_date, self.inputs["financeRef"])
+                elif name == "Fuel card":
+                    fields = fuel_entry(self.api, contract, self.quote)
+                elif name == "Roadside assistance":
+                    fields = roadside_entry(self.api, contract, self.quote, self.start_date)
+                else:
+                    fields = vehicle_entry(self.start_date)
+                    if "Fuel card" not in pending:
+                        fields.update(fuel_entry(self.api, contract, self.quote))
+                    if "Roadside assistance" not in pending:
+                        fields.update(roadside_entry(self.api, contract, self.quote, self.start_date))
+                self.patch(contract, fields)
+                contract = self.contract()
+                if not matches(contract, fields):
+                    raise APIError("Catch-e did not confirm the retried fields. Check the saved details.")
+                if name == "Finance":
+                    self.save("finance", digest(self.inputs["financeRef"]))
+            pending.remove(name)
+            self.skipped = [s for s in self.skipped if s["stage"] != name]
+            if ready and pending:
+                self.save("deductions_ready", pending.copy())
+        if ready and not pending:
+            self.complete()
+        else:
+            if not pending:
+                follow_up = "Finance payments" if self.retry_stage == "Finance" else "Payment variances"
+                self.skipped = [dict(stage=follow_up, reference=None)]
+            self.phase = "partial"
+            self.payroll_ready = bool(ready and not self.receipts.get("payroll_closed"))
 
     def arrangements(self):
         self.step("Payment arrangements")
@@ -511,6 +651,7 @@ class Settlement:
                 or payment_entry("finance", self.api, saved, self.quote, self.start_date) != body):
             raise IdentityError("Finance reference update could not be verified. Check Catch-e.")
         self.inputs["financeRef"] = ref
+        self.keep_recovery = True
         contract.update(saved)
         self.receipts.pop("finance_change")
         self.save("finance", digest(ref))

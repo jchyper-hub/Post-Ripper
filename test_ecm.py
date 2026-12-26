@@ -177,6 +177,67 @@ class Workflow(unittest.TestCase):
     def test_positive_actual_negative_budget(self):
         self.check_fbt_status(True, budget_fringe_benefit=-0.02, actual_fringe_benefit=0.01)
 
+    def operating(self):
+        for record in (self.fixture.case.contract, self.fixture.case.quote):
+            record.update(fbt_benefit_type="operating", fbt_business_use=85)
+        self.fbt.update(budget_fringe_benefit=100, actual_fringe_benefit=100)
+
+    def test_operating_recovery_excludes_pair_and_ignores_statutory_balance(self):
+        self.operating()
+        f = self.fixture
+        f.begin()
+        self.issue = "lost-read"
+        self.assertFalse(f.proceed()["ok"])
+        self.assertEqual(len(self.updates), 1)
+        self.issue = None
+        f.case.ws.handle(dict(op="reset"))
+        reply = f.case.ws.handle(dict(op="start", inputs=f.inputs), prompt=lambda review: True)
+        self.assertTrue(reply["ok"], reply.get("error"))
+        plan = reply["state"]["ecm"]
+        self.assertTrue(plan["operating"] and plan["applied"])
+        self.assertEqual(plan["private"], "15")
+        self.assertFalse(plan.get("reviewFbt"))
+        self.assertEqual(len(self.updates), 1)
+        self.assertEqual(self.extra.count("GET"), 3)  # employer GST only
+
+    def test_operating_mismatch_before_writes(self):
+        self.operating()
+        f = self.fixture
+        f.case.quote["fbt_business_use"] = 86
+        reply = f.case.ws.handle(dict(op="start", inputs=f.inputs))
+        self.assertIn("Business use differs", reply["error"])
+        self.assertFalse([verb for verb, _, _ in f.case.calls if verb != "GET"])
+
+    def test_operating_change_during_approval(self):
+        self.operating()
+        f = self.fixture
+        f.begin()
+        def change(review):
+            if "ecm" in review:
+                f.case.contract["fbt_business_use"] = f.case.quote["fbt_business_use"] = 84
+            return True
+        reply = f.case.ws.handle(dict(op="continue"), prompt=change)
+        self.assertIn("changed during review", reply["error"])
+        self.assertFalse(self.updates)
+
+    def test_operating_billing_costs_and_rounding(self):
+        dates = {1: "2027-03-24", 2: "2027-04-07", 3: "2027-04-21", 4: "2027-05-05"}
+        rows = [dict(billing_period=i, billing_type_flag="periodic", billing_date=day,
+                     posting_class_code="FIN", amount_net=net, amount_gst=gst)
+                for (i, day), (net, gst) in zip(dates.items(), [("882.83","88.28"), ("882.82","88.28"),
+                                                                (800,80), ("882.83","88.28")])]
+        annual = {}
+        plan = ecm.operating_plan(dates, rows, "fortnightly", Decimal(85), "yes", annual)
+        self.assertEqual(plan["rows"][0]["contribution"], ["132.43", "13.24", "145.67"])
+        self.assertEqual(annual[2027], Decimal("145.67"))
+        changes = ecm_update.changes_for(plan, "123456")
+        self.assertEqual([c["billing_period"] for c in changes], [1,3,4])
+        self.assertEqual(changes[1]["budgets"]["ECMC"], dict(amount_net=-120, amount_gst=-12))
+        plan = ecm.operating_plan(dates, rows, "fortnightly", Decimal(85), "no")
+        self.assertEqual(plan["rows"][0]["contribution"], ["145.67", "0.00", "145.67"])
+        with self.assertRaises(APIError):
+            ecm.operating_plan(dates, rows + rows, "fortnightly", Decimal(85), "yes")
+
     def test_after_variance(self):
         f = self.fixture
         f.begin()

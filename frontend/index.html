@@ -3,55 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Post Ripper 1.2.25</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Post Ripper 1.2.31</title>
 <link rel="stylesheet" href="styles.css">
 <script defer src="progress.js"></script>
 <link rel="stylesheet" href="settlement.css">
 <script defer src="settlement.js"></script>
 <script defer src="app.js"></script>
+<link rel="stylesheet" href="workspace.css">
+<script defer src="calculators.js"></script>
+<script defer src="workspace.js"></script>
+<link rel="stylesheet" href="desktop.css">
+<script defer src="desktop.js"></script>
 </head>
 <body>
 <header class="row">
 <svg class="logo" viewBox="0 0 42 32" aria-hidden="true"><path fill="currentColor" d="M1 29L13 3h6L7 29zm10 0L23 3h9c11 0 9 14-1 17l5 9h-8l-5-12 2-4h5c3 0 5-4 2-4h-5l-9 20z"/></svg>
 <strong>Post Ripper</strong>
-<small>Version 1.2.25</small><span id="environmentTag" hidden></span>
+<small>Version 1.2.31</small><span id="environmentTag" hidden></span>
+<button class="plain" id="session" aria-haspopup="dialog"><span id="connection">Connecting to desktop...</span><span id="operator"></span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+<button class="plain" id="logout" hidden>Sign out</button>
+<button class="plain" id="mode" title="Switch theme" aria-label="Switch theme"></button>
 </header>
+<dialog id="leave"><h2>Leave this settlement?</h2><p>Settlement processing has finished. Payroll advice is still pending.</p><div class="actions"><button id="stay">Stay</button><button class="primary" id="exitJob">Skip and go home</button></div></dialog>
+<dialog id="logoutConfirm"><h2>Sign out?</h2><p>This clears the settlement and all calculator entries.</p><div class="actions"><button id="cancelLogout">Stay</button><button class="primary" id="confirmLogout">Sign out</button></div></dialog>
+
+<dialog id="prefs" aria-label="Settings">
+<div id="prefSplit"><div id="categories"><h1>Settings</h1><div id="tabs"></div><small>Post Ripper 1.2.31</small></div>
+<div id="settingBody"><div id="pages">
+<section><h2>General</h2><p>Choose how Post Ripper opens and responds.</p>
+<h3>Startup</h3><label>Open on<select id="landing"><option>New Settlement</option><option>ECM & FBT</option></select></label>
+<label class="toggle">Remember window size and position<input type="checkbox" id="remember" checked></label>
+<label class="toggle">Restore maximised windows<input type="checkbox" id="maximise" checked></label>
+<h3>Notifications</h3><label class="toggle">Show brief confirmations<input type="checkbox" id="confirmations" checked></label><small>Warnings and required actions always appear.</small>
+<h3>Keyboard shortcuts</h3><div class="pair">Settings <kbd>Ctrl + ,</kbd></div><div class="pair">Start settlement <kbd>Ctrl + Enter</kbd></div><div class="pair">Close a dialog <kbd>Esc</kbd></div></section>
+<section><h2>Appearance</h2><p>Choose a theme and accent colour.</p><h3>Theme</h3><div id="looks"></div><h3>Accent colour</h3><div id="swatches"></div><div id="colour"><select id="theme" aria-label="Theme" hidden><option value="light">Light</option><option value="dark">Dark</option></select><label>Accent colour<input type="color" id="accent" value="#155be0"></label><button class="plain" id="reset">Reset to default</button></div></section>
+<section><h2>Documents</h2><p>Payroll advice is saved in Excel and PDF pairs.</p><h3>Default output folder</h3><div id="paySettings" class="row">
+  <div><strong>Payroll advice output folder</strong><small id="payFolder"></small></div>
+  <button type="button" id="folderChoose">Browse</button>
+  <button type="button" id="folderReset" class="plain">Reset</button></div>
+<h3>File naming</h3><small>Contract number and effective date</small><div class="folderItem"><b>XLSX</b>Contract - Payroll Advice - 01 - DD.MM.YYYY.xlsx</div><div class="folderItem"><b>PDF</b>Contract - Payroll Advice - 01 - DD.MM.YYYY.pdf</div><p>Each export gets its own folder. Existing files are preserved.</p>
+<label class="toggle">Open output folder after export<input type="checkbox" id="autoOpen"></label></section>
+<section><h2>Connection</h2><p>Check the current session or reconnect.</p><div id="connectionInfo"></div><h3>Before settlement</h3><p>PR warns you when the remaining session may be too short. Reconnecting keeps your settlement details.</p></section>
+<section><h2>Diagnostics</h2><p>Review settlement and payroll in one report.</p><div id="testingBox"><label><strong>Testing Mode</strong><input id="testing" type="checkbox"><small>Record settlement steps, stage failures and payroll results in one local report per run.</small></label></div><h3>Run report</h3><div id="diagSample"></div><div class="row"><button id="viewReport" data-go="report">View report</button><button id="reportsFolder">Open reports folder</button></div><p>Reports are stored locally in Testing Mode.</p></section>
+<section><h2>Administration</h2><p>These actions update Catch-e records. Review each batch before confirming.</p><div id="adminBox"><button type="button" id="openTerminate">Terminate contracts</button>
+<button type="button" id="openCancelQuotes">Cancel quotes</button>
+</div></section>
+<section><h2>About</h2><div class="identity"><img width="64" height="64" src="post-ripper.ico"><div><h1>Post Ripper</h1><small>Version 1.2.31 · Windows</small></div></div><p>Post-settlement processing for novated leases.</p>
+<h3>In this release</h3><ul><li>Session warnings and reconnection</li><li>Notification and settings controls</li><li>Payroll results in the run report</li><li>Settlement summary and document actions</li><li>Window preferences and keyboard shortcuts</li></ul></section>
+</div><div class="bottom"><small id="saveStatus" role="status">Changes save automatically</small><button class="primary" id="closePrefs">Done</button></div></div></div></dialog>
+<dialog id="popup"><div class="row"><h2 id="popTitle"></h2><button class="plain" id="popX" aria-label="Close dialog">×</button></div><div id="popContent"></div><div id="popActions"></div></dialog>
+<div id="alerts" aria-live="polite"></div>
 <div class="workspace">
-<aside aria-labelledby="trackTitle">
-<div class="rail">
+<aside aria-label="Workspace and settlement progress">
+<nav id="nav" aria-label="Workspace">
+<h2>Settlement</h2>
+<button class="plain" data-page="new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6zM9 8h6M12 12v6M9 15h6"/></svg>New Settlement</button>
+<h2>Calculators</h2>
+<button class="plain" data-page="quick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></svg>ECM & FBT</button>
+<h2>Documents</h2>
+<button class="plain" id="openPayroll" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h10l5 5v15H5ZM14 2v6h6M9 12h7M9 16h5"/></svg>Payroll Advice</button>
+</nav>
+<div class="rail" hidden>
 <h2 id="trackTitle">Settlement progress</h2>
 <ol id="stages"></ol>
 </div>
 <div class="tools">
-<button class="plain" id="settings" aria-expanded="false" aria-controls="appearance">
+<button class="plain" id="home" hidden>Home</button>
+<button class="plain" id="settings" aria-haspopup="dialog" aria-controls="prefs">
 <svg viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>Settings</button>
 </div>
 </aside>
 <main>
-<div id="appearance" class="row" hidden>
-<label>Theme<select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
-<label>Accent colour<input type="color" id="accent" value="#6342b5"></label>
-<button class="plain" id="reset">Reset to default</button>
-<button type="button" id="openPayroll">Payroll Advice</button>
-<button type="button" id="openCalculator">ECM Calculator</button>
-<button type="button" id="openTerminate">Terminate contracts</button>
-<button type="button" id="openCancelQuotes">Cancel quotes</button>
-<label class="testing"><span><input id="testing" type="checkbox"> Testing Mode</span>
-<small>Save one local report per run, including all stage failures.</small></label>
-<div id="paySettings" class="row">
-  <div><strong>Payroll advice output folder</strong><small id="payFolder"></small></div>
-  <button type="button" id="folderChoose">Browse</button>
-  <button type="button" id="folderReset" class="plain">Reset</button>
-</div>
-</div>
 <section id="account">
-<div class="row">
-<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
-<h2>Catch-e</h2><span id="connection">Connecting to desktop…</span>
-<button class="plain" id="logout" hidden>Sign out</button>
-</div>
 <form id="login" autocomplete="off">
+<h1>Sign in to Catch-e</h1>
 <div class="grid">
 <label>Environment<select id="environment" required><option value="">Select</option><option value="live">Live</option><option value="support">Support</option></select></label>
 <label>Client ID<input id="client" maxlength="128" required spellcheck="false"></label>
@@ -62,7 +88,8 @@
 </form>
 <p id="notice" role="alert" hidden></p>
 </section>
-<section id="work" data-view="entry">
+<section id="manual" hidden></section>
+<section id="work" hidden data-view="entry">
 <div id="stageStatus" hidden><span class="marker" aria-hidden="true"></span><span id="stageLabel"></span></div>
 <h1 id="heading">Settlement details</h1>
 <div id="overview" hidden>
@@ -81,11 +108,17 @@
     </div>
     <div id="facts"></div>
   </div>
-  <section id="feedBox">
-    <div class="row feedTitle"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><h2>Settlement activity</h2><span></span><small>In progress</small></div>
+  <section id="liveFacts" class="settlementCard"><div class="row"><h2>Settlement information</h2></div></section>
+  <section id="recap" class="settlementCard" hidden></section>
+  <section id="feedBox" aria-label="Settlement activity">
     <div id="now" data-status="working">
-      <div class="row" role="status"><strong id="currentAction"></strong><span class="marker" aria-hidden="true"></span></div>
+      <div id="orbit" aria-hidden="true"></div>
+      <h2 id="currentAction" role="status"></h2>
       <small id="waitTime"></small>
+    </div>
+    <div id="stageSummary">
+      <div class="row"><span id="stageCount"></span><span id="nextStage"></span></div>
+      <div id="stageMeter" role="progressbar" aria-label="Settlement stages" aria-valuemin="0"><div></div></div>
     </div>
   </section>
   <section id="checks"><h2>Reconciliation</h2><div id="checkRows"></div><div id="reviewNote" hidden></div></section>
@@ -93,16 +126,21 @@
 <form id="details" autocomplete="off">
 <div id="message"><span id="result" role="status"></span></div>
 <ul id="tasks" hidden></ul>
+<section id="recoveries" class="box" hidden>
+<h2>Unfinished settlements</h2><div id="resumeRows"></div>
+<small id="recoveryWarning" hidden>Some local recovery records could not be read. Check Catch-e before restarting.</small>
+</section>
+<section class="entryCard"><h2>Settlement details</h2>
 <div class="grid">
-<label>Contract ID<input id="contractId" inputmode="numeric" required spellcheck="false"></label>
+<label>Contract ID<input placeholder="Enter contract ID" id="contractId" inputmode="numeric" required spellcheck="false"></label>
 <label>Settlement date<span class="date"><input id="settlement" inputmode="numeric" placeholder="DD/MM/YYYY" required></span></label>
 <label>First billing date<span class="date"><input id="firstBilling" inputmode="numeric" placeholder="DD/MM/YYYY" required></span></label>
-<label>Finance reference<input id="financeRef" required spellcheck="false"></label>
+<label>Finance reference<input placeholder="Enter finance reference" id="financeRef" required spellcheck="false"></label>
 <label><span>Registration number <small class="optional">(optional)</small></span><input id="registration" placeholder="Leave blank to use TBA" spellcheck="false"></label>
-</div>
+</div></section>
 <ul id="skipped" hidden></ul>
-<div id="paySlot" hidden></div>
-<div class="actions" id="controls"><button type="button" id="showEcm" hidden>View ECM</button><button id="clear" type="button" hidden>Clear</button><button id="start" type="button" class="primary" disabled><span id="action">Start</span> <svg viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
+<div id="payNotice" hidden></div><div id="paySlot" hidden></div>
+<div class="actions" id="controls"><button type="button" id="skipDocs" hidden>Skip for now</button><button type="button" id="showEcm" hidden>View ECM</button><button id="clear" type="button" hidden>Clear</button><button id="start" type="button" class="primary" disabled><span id="action">Start</span> <svg viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
 </form>
 <div id="run" class="row" role="status" hidden>
   <span>Run reference</span><strong id="runCode"></strong>
@@ -135,6 +173,7 @@
   <p id="leaseInstructions"><span id="billingReminder" hidden>Complete Billing first. </span>On the <strong>Lease</strong> tab for contract <strong id="leaseContract"></strong>, untick <strong>Overridden</strong> and click <strong>Save</strong>.</p>
   <div class="actions">
     <button class="plain" type="button" id="dismissLease">Not yet</button>
+    <button type="button" id="deferLease">Skip Lease</button>
     <button class="primary" type="button" id="confirmLease">Unticked and saved <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
   </div>
 </dialog>
@@ -162,31 +201,10 @@
     <div id="payResults" hidden>
       <div class="ecmScroll"><table><thead><tr><th>Effective dates</th><th>Count</th><th>Pre-tax</th><th>Post-tax</th><th>Total</th><th>Files</th></tr></thead>
       <tbody id="payRows"></tbody></table></div>
-      <div class="row fileActions"><button id="payPath" type="button" class="plain"><svg viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v12H3z"/></svg>Open folder</button>
+      <div class="row fileActions"><button id="payPath" type="button" class="plain"><svg viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v12H3z"/></svg>Open output folder</button>
         <button id="payAgain" type="button" class="plain">Generate again</button></div>
     </div>
   </div>
-</dialog>
-<dialog id="calculator" aria-labelledby="calcTitle">
-  <div class="row"><h2 id="calcTitle">ECM Calculator</h2><button type="button" class="plain" id="calcClose">Close</button></div>
-  <p>Compare a settled contract with its saved Lease. Read only.</p>
-  <form id="calcForm" class="row">
-    <label>Contract ID<input id="calcId" required maxlength="10" inputmode="numeric" pattern="[1-9][0-9]{0,9}" autocomplete="off" autofocus></label>
-    <button class="primary" type="submit">Calculate ECM</button>
-  </form>
-  <p id="calcStatus" role="status"></p>
-  <section id="calcResults" hidden>
-    <div class="row">
-      <button id="calcAnnual" type="button">FBT years</button>
-      <button id="calcRates" type="button">Per billing</button>
-    </div>
-    <div class="ecmScroll">
-      <table id="calcYears"><thead><tr><th>Year end</th><th>Target</th><th>Saved ECM</th><th>Proposed</th><th>Over / under</th><th>Budget FBT</th><th>Actual FBT</th></tr></thead><tbody></tbody></table>
-      <table id="calcPeriods"><thead><tr><th>Year end</th><th>Billings</th><th>FBT base</th><th>Divisor</th><th>Saved gross</th><th>Net</th><th>GST</th><th>New gross</th></tr></thead><tbody></tbody></table>
-    </div>
-    <p id="calcHint"></p>
-    <p id="calcNotes" hidden></p>
-  </section>
 </dialog>
 <dialog id="ecmReview" aria-labelledby="ecmTitle">
   <h2 id="ecmTitle">Employee contribution preview</h2>
@@ -223,6 +241,7 @@
   <p id="failureNext"></p>
   <div class="row" id="failureTools">
     <button class="plain" type="button" id="copyFailure" title="Copy error reference"></button>
+    <button type="button" id="pauseStage" hidden>Stop here</button>
     <button class="primary" type="button" id="ack" autofocus>OK</button>
   </div>
 </dialog>

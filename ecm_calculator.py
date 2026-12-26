@@ -98,6 +98,11 @@ def compare_contract(api, target, progress):
         if len(calendar) != count:
             raise APIError("The saved billing count does not cover the contract dates.")
         budgets = api.lease_budgets(target)
+        if contract.get("fbt_benefit_type") == "operating":
+            annual = {}
+            plan = ecm.calculate(api, contract, calendar, budgets, end.isoformat(), interval, annual=annual)
+            saved = saved_amounts(calendar, budgets, plan["notes"])
+            return comparison(plan, calendar, saved, annual, {})
         first = ecm.ending(start)
         status(f"Reading FBT for {first} and employer GST…")
         fbts = {first: api.contract_fbt(target, first)}

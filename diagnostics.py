@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import secrets
 
-VERSION = "1.2.25"
+VERSION = "1.2.31"
 # Only known field names and structured validation codes. Free text may echo input.
 FIELDS = set("""contract_id contract_status_id order_status_id term posting_map_id contract_start contract_end periodic_billings start_periodic
 posting_class_id event_value event_date override_warnings_flag

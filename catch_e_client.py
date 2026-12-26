@@ -1,6 +1,7 @@
 """Catch-e sign-in and scoped initial settlement requests."""
 
 import json
+import zlib
 from run_log import observe
 import re
 from decimal import Decimal
@@ -210,6 +211,8 @@ class CatchEClient:
         if path not in ("/", "/authenticate", "/ping"):
             self.check_session()
         headers = {"Client-Id": self.client_id, "Accept": "application/vnd.catch-e-api.v1+json", "Time-Zone": "Australia/Sydney"}
+        if method == "GET" and path.partition("?")[0] in ("/fm/contract/budgets", "/fm/contract/payment-schedules"):
+            headers["Accept-Encoding"] = "gzip"
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         data = None
@@ -240,7 +243,10 @@ class CatchEClient:
                 observe("response_status", getattr(response, "status", None))
                 if writing and response.status != (200 if method == "PATCH" else 201):
                     raise APIError("Unexpected save response. Check the saved record before retrying.")
+                started = monotonic()
                 raw = response.read(self.MAX_RESPONSE + 1)
+                read_ms = round((monotonic() - started) * 1000, 2)
+                encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
                 content_type = response.headers.get_content_type()
         except RateLimitWait as error:
             delay = f" Try again in about {error.seconds} seconds." if error.seconds <= 3600 else " Try again when the rate limit clears."
@@ -267,6 +273,20 @@ class CatchEClient:
             raise CatchEConnectionError("Catch-e did not complete the request. Check your connection and the last saved step.") from None
         if len(raw) > self.MAX_RESPONSE:
             raise ResponseTooLarge("Catch-e returned more data than expected. The response was not used.")
+        transferred = len(raw)
+        if encoding == "gzip" and request.get_header("Accept-encoding") == "gzip":
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                raw = decoder.decompress(raw, self.MAX_RESPONSE + 1)
+            except zlib.error:
+                raise APIError("Catch-e returned unreadable compressed data.") from None
+            if len(raw) > self.MAX_RESPONSE:
+                raise ResponseTooLarge("Catch-e returned more data than expected. The response was not used.")
+            if not decoder.eof or decoder.unused_data:
+                raise APIError("Catch-e returned incomplete or unexpected compressed data.")
+        elif encoding != "identity":
+            raise APIError("Catch-e returned an unexpected response encoding.")
+        observe("transfer", transferred, len(raw), read_ms, encoding)
         if content_type != "application/json" and not content_type.endswith("+json"):
             raise APIError("Catch-e returned an unexpected response type.")
         try:

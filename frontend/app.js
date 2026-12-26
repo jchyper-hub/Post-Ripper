@@ -60,17 +60,26 @@ function referenceButton(button, code) {
   button.onclick = () => copyCode(code, button, button);
 }
 
-function failurePopup({stage, message, reference, after}, acknowledge) {
+function failurePopup({stage, message, reference, after, leave}, acknowledge) {
   const dialog = el("failure");
   el("failureTitle").textContent = (stage || "Operation") + " failed";
   el("failureMessage").textContent = message;
-  el("failureNext").textContent = after;
+  el("failureNext").textContent = acknowledge ? after.replace(/\bOK /g,"PR ") : after;
+  el("ack").textContent = acknowledge ? "Skip and continue" : "OK";
+  el("pauseStage").hidden = !acknowledge && !leave;
+  el("pauseStage").textContent = leave ? "Leave outstanding" : "Stop here";
+  el("pauseStage").onclick = () => {
+    if (!dialog.open) return;
+    dialog.close();
+    if(leave) send("reset");
+    else acknowledge(false);
+  };
   referenceButton(el("copyFailure"), reference);
   el("ack").onclick = () => {
     if (!dialog.open) return;
     dialog.close();
     el("ack").onclick = null;
-    acknowledge?.();
+    acknowledge?.(true);
   };
   dialog.showModal();
   el("ack").focus();
@@ -79,6 +88,12 @@ function failurePopup({stage, message, reference, after}, acknowledge) {
 el("failure").oncancel = event => event.preventDefault();
 
 el("dismissLease").onclick = () => el("leasePrompt").close();
+el("deferLease").onclick = () => {
+  el("leasePrompt").close();
+  popup("Leave Lease outstanding?",
+    "<p>Continue with Vehicle, Finance and payment schedules. Payment variances, ECM and payroll advice will wait for Lease reconciliation.</p>",
+    [["Go back",()=>el("leasePrompt").showModal()],["Skip and continue",()=>send("continue",{deferLease:true}),true]]);
+};
 el("confirmLease").onclick = () => {
   if (busy || !connected || phase !== "lease" || !el("leasePrompt").open) return;
   el("leasePrompt").close();
@@ -103,7 +118,7 @@ function showSkipped(items) {
 function paint() {
   const root = document.documentElement;
   const colour = el("accent").value;
-  root.classList.toggle("dark", el("theme").value === "dark");
+  root.classList.toggle("dark", usesDarkTheme());
   root.style.setProperty("--accent", colour);
   const rgb = colour.match(/[a-f0-9]{2}/gi).map(hex => {
     const n = parseInt(hex, 16) / 255;
@@ -126,11 +141,13 @@ const drop = el("payChoose");
 const payStatus = el("payStatus");
 let payOwner;
 function positionPayroll(state) {
-  const inline = state.phase === "done";
+  const inline = state.phase === "done" || state.payrollReady;
   const owner = inline ? state.inputs.contractId : state.connected ? "standalone" : null;
   el("payFolder").textContent = state.payrollFolder || "Beside the original workbook";
   if (owner === payOwner) return;
   payOwner = owner;
+  payStatus.classList.remove("error");
+  docStage = inline ? "pending" : "";
   payroll.close();
   el("paySlot").hidden = !inline;
   (inline ? el("paySlot") : payroll).append(el("payPanel"));
@@ -149,15 +166,7 @@ function positionPayroll(state) {
 }
 el("folderChoose").onclick = () => send("payroll_folder");
 el("folderReset").onclick = () => send("payroll_default");
-el("openPayroll").onclick = () => {
-  if (phase === "done") {
-    el("appearance").hidden = true;
-    el("settings").setAttribute("aria-expanded", "false");
-    const target = drop.hidden ? el("payAgain") : drop;
-    target.focus();
-    target.scrollIntoView({block:"center"});
-  } else payroll.showModal();
-};
+el("openPayroll").onclick = () => payroll.showModal();
 el("payClose").onclick = () => payroll.close();
 payroll.oncancel = event => { if (busy) event.preventDefault(); };
 async function openAdvice(index, kind) {
@@ -185,15 +194,21 @@ async function generateAdvice(file) {
   payStatus.classList.remove("error");
   drop.disabled = el("payClose").disabled = true;
   const reply = await send(file ? "payroll_drop" : "payroll", {}, file);
+  settlementView.endPayroll(desktopState);
   el("payMeter").hidden = true;
   drop.disabled = el("payClose").disabled = false;
+  if (!connected) return;
   if (!reply.ok || !reply.advice) {
     payStatus.textContent = reply.error || "No file selected.";
     payStatus.classList.toggle("error", !reply.ok);
-    if (!reply.ok) { el("payResults").hidden = true; drop.hidden = false; el("payCount").textContent = "Retry available"; }
+    if (!reply.ok) { payrollError(reply); el("payResults").hidden = true; drop.hidden = false; el("payCount").textContent = "Retry available"; }
     return;
   }
-  const {contractId,type,rates,folder} = reply.advice;
+  showAdvice(reply.advice);
+  notify("Payroll advice generated", reply.advice.rates.length + " Excel and " + reply.advice.rates.length + " PDF verified");
+  if (options.autoOpen) await openAdvice(0, "folder");
+}
+function showAdvice({contractId,type,rates,folder}) {
   payStatus.textContent = phase === "done" ? "" : contractId + " · " + type;
   el("payCount").textContent = (rates.length * 2) + " files generated";
   drop.hidden = true;
@@ -210,7 +225,10 @@ async function generateAdvice(file) {
   el("payPath").title = folder;
   el("payPath").onclick = () => openAdvice(0,"folder");
   el("payResults").hidden = false;
-  el("payResults").scrollIntoView({block:"nearest"});
+  if (phase === "done" || phase === "partial") finishDocs("generated");
+  if (phase === "done") main.scrollTop = 0;
+  else el("payResults").scrollIntoView({block:"nearest"});
+
 }
 el("payAgain").onclick = () => {
   el("payResults").hidden = true;
@@ -239,81 +257,19 @@ drop.ondrop = e => {
   }
   generateAdvice(files[0]);
 };
-const calc = el("calculator");
-const calcId = el("calcId");
-const calcStatus = el("calcStatus");
-function clearComparison() {
-  el("calcResults").hidden = true;
-  calcStatus.textContent = "";
-  calcStatus.classList.remove("error");
-  for (const table of ["calcYears", "calcPeriods"]) el(table).tBodies[0].replaceChildren();
+function ecmColumns(table, operating, review) {
+  const headers = table.tHead.rows[0].cells;
+  headers[2].textContent = operating ? "Gross costs" : "FBT base";
+  headers[3].textContent = operating ? "Private use" : review ? "Target" : "Divisor";
+  if (review) headers[4].textContent = operating ? "Count" : "Divisor";
 }
-el("openCalculator").onclick = () => {
-  clearComparison();
-  calcId.value = "";
-  calc.showModal();
-  calcId.focus();
-};
-calcId.oninput = clearComparison;
-el("calcClose").onclick = () => calc.close();
-calc.oncancel = event => { if (busy) event.preventDefault(); };
-function showAnnual(annual) {
-  el("calcYears").hidden = !annual;
-  el("calcPeriods").hidden = annual;
-  el("calcAnnual").classList.toggle("primary", annual);
-  el("calcRates").classList.toggle("primary", !annual);
-  el("calcHint").textContent = annual
-    ? "Years end 31 March. Over / under compares proposed deductions with the target. Budget and actual FBT come from Catch-e. A dash means unavailable."
-    : "Saved gross shows the range when amounts vary. Proposed net and GST are per billing. ECM Clearing would offset both.";
-}
-el("calcAnnual").onclick = () => showAnnual(true);
-el("calcRates").onclick = () => showAnnual(false);
-el("calcForm").onsubmit = async event => {
-  event.preventDefault();
-  if (busy) return;
-  clearComparison();
-  const target = calcId.value;
-  for (const control of calc.querySelectorAll("input,button")) control.disabled = true;
-  calcStatus.textContent = "Reading Catch-e…";
-  const reply = await send("calculate_ecm", {contractId:target});
-  for (const control of calc.querySelectorAll("input,button")) control.disabled = false;
-  const plan = reply.comparison;
-  if (!reply.ok || plan.skip) {
-    calcStatus.textContent = reply.ok ? plan.skip : reply.error;
-    calcStatus.classList.toggle("error", !reply.ok);
-    calcId.select();
-    return;
-  }
-  calcStatus.textContent = ecmSummary(target, plan);
-  for (const item of plan.years) {
-    const row = el("calcYears").tBodies[0].insertRow();
-    row.insertCell().textContent = item.year;
-    for (const key of ["target", "saved", "proposed", "difference", "budget", "actual"]) {
-      const cell = row.insertCell();
-      cell.textContent = item[key] == null ? "—" : dollars(item[key]);
-      if (key === "difference" && Number(item[key]) < 0) cell.className = "error";
-    }
-  }
-  for (const item of plan.rows) {
-    const saved = item.saved ? [...new Set(item.saved.map(dollars))].join(" – ") : "—";
-    const row = el("calcPeriods").tBodies[0].insertRow();
-    const range = item.first === item.last ? item.first : item.first + "–" + item.last;
-    for (const value of [item.year, range, dollars(item.base), item.divisor, saved, ...item.contribution.map(dollars)]) {
-      row.insertCell().textContent = value;
-    }
-    row.cells[0].append(Object.assign(document.createElement("small"), {textContent:item.days + " days"}));
-    row.cells[1].append(Object.assign(document.createElement("small"), {textContent:item.date}));
-  }
-  el("calcNotes").hidden = !plan.notes.length;
-  el("calcNotes").textContent = plan.notes.join("\n");
-  showAnnual(true);
-  el("calcResults").hidden = false;
-};
+
 const currency = new Intl.NumberFormat("en-AU", {style:"currency", currency:"AUD"});
 const dollars = value => currency.format(Number(value));
 function ecmSummary(target, plan) {
   return ["Contract " + target, plan.count + " " + plan.interval + " billings",
-          plan.rate + "% statutory rate", plan.gst === "yes" ? "GST included" : "No GST"].join(" · ");
+          plan.operating ? "Operating Cost / " + plan.business + "% business / " + plan.private + "% private"
+                         : plan.rate + "% statutory rate", plan.gst === "yes" ? "GST included" : "No GST"].join(" · ");
 }
 
 el("showEcm").onclick = () => el("ecmReview").showModal();
@@ -321,6 +277,7 @@ el("showEcm").onclick = () => el("ecmReview").showModal();
 function renderEcm(plan, target, review = null) {
   el("ecmRows").replaceChildren();
   if (!plan?.rows) return;
+  ecmColumns(el("ecmRows").closest("table"), plan.operating, true);
   el("ecmSummary").textContent = ecmSummary(target, plan);
   el("ecmTitle").textContent = review ? "Review employee contribution" : "Saved employee contribution";
   el("ecmClose").textContent = review ? "Later" : "Close";
@@ -336,12 +293,14 @@ function renderEcm(plan, target, review = null) {
   for (const item of plan.rows) {
     const row = el("ecmRows").insertRow();
     const range = item.first === item.last ? item.first : item.first + "–" + item.last;
-    const values = [item.year, range, dollars(item.base), dollars(item.target), item.divisor,
+    const basis = plan.operating ? [dollars(item.cost), plan.private + "%", item.last - item.first + 1]
+                                 : [dollars(item.base), dollars(item.target), item.divisor];
+    const values = [item.year, range, ...basis,
                     ...item.contribution.map(dollars)];
     values.forEach((value, i) => {
       const cell = row.insertCell();
       cell.textContent = value;
-      if (i < 2) {
+      if (i === 1 || (i === 0 && !plan.operating)) {
         const detail = document.createElement("small");
         detail.textContent = i === 0 ? item.days + " days" : item.date;
         cell.append(detail);
@@ -353,6 +312,7 @@ function renderEcm(plan, target, review = null) {
 }
 
 function render(state, stoppedStage) {
+  if (connected && !state.connected) clearWorkspace(state.expired);
   connected = state.connected;
   el("login").hidden = connected;
   el("logout").hidden = !connected;
@@ -366,27 +326,33 @@ function render(state, stoppedStage) {
   el("runWarning").textContent = state.runWarning || "";
   el("theme").value = state.theme;
   el("accent").value = state.accent;
+  syncDesktop(state);
   paint();
   environment();
   clearTimeout(expiry);
-  if (connected) expiry = setTimeout(() => send("get_state"), Math.ceil(state.expiresIn * 1000) + 100);
+  scheduleExpiry(state);
   phase = state.phase;
   pendingVariance = state.pendingVariance;
   pendingEcm = state.pendingEcm;
   if (!connected || phase !== "lease") el("leasePrompt").close();
   el("action").textContent = {start:"Start", lease:pendingEcm ? "Review ECM" : pendingVariance ? "Verify adjustment" : "Continue", done:"New settlement", partial:"New settlement"}[phase];
-  el("clear").hidden = phase !== "lease";
+  el("clear").hidden = phase !== "lease" && !(state.payrollReady && !state.payrollClosed);
+  el("deferLease").hidden = !state.leaseReason || pendingVariance || pendingEcm;
+  el("clear").textContent = "Save for later";
   if (state.inputs) for (const key of fields) el(key).value = state.inputs[key];
   const skipped = state.skipped || [];
   currentSkipped = skipped;
   showSkipped(skipped);
   if (stoppedStage) progress.stopped(stoppedStage, phase);
-  else progress.render(phase, skipped, state.ecm, pendingEcm, state.summary?.insurance);
+  else progress.render(phase, skipped, state.ecm, pendingEcm, state.summary?.insurance, pendingVariance);
   positionPayroll(state);
   settlementView.render(state, stoppedStage);
   el("showEcm").hidden = !state.ecm?.applied;
   renderEcm(state.ecm, state.inputs?.contractId);
-  if (phase === "partial") result("Check the skipped steps below in Catch-e.", "error");
+  if (phase === "partial" && state.payrollClosed) result("Payroll step closed. Resume the outstanding tasks below.");
+  else if (phase === "partial") result(state.payrollReady
+    ? "Payroll advice is available. The tasks below still need attention."
+    : "Resume outstanding work before preparing payroll advice.", "error");
   else if (phase === "lease" && pendingEcm) result("ECM is pending. Review the saved Lease and remaining changes before continuing.");
   else if (phase === "lease" && pendingVariance) result("Verify the saved adjustment without changing Lease again.");
   else if (phase === "lease") {
@@ -402,35 +368,36 @@ function render(state, stoppedStage) {
     ? "ECM and ECM Clearing saved and verified. Confirm Overridden remains unticked in Catch-e."
     : "Payment schedules saved and applicable variances checked." + (state.ecm?.skip ? " " + state.ecm.skip + "." : ""), "ok");
   else if (!connected) result("Sign in to Catch-e to start a settlement.");
-  else result("Start runs settlement, including Lease GST reconciliation.");
+  else result("Process a novated lease through to payroll advice.");
   notice(state.notice);
+  displayStage(state, stoppedStage);
+  displayRecovery(state);
 }
 
 function lock(active) {
   busy = active;
-  for (const control of document.querySelectorAll("#settings, main input, main select, main button, #payPanel button")) control.disabled = active;
+  freeze(active);
+  el("session").disabled = active;
+  for (const control of document.querySelectorAll("#prefs input, #prefs select, #prefs button, #account :is(input, select, button), #work :is(input, select, button), #payPanel button")) control.disabled = active;
   if (phase !== "start") {
     for (const field of el("details").querySelectorAll("input, .date button")) field.disabled = true;
   }
   el("start").disabled = active || !connected;
   el("openPayroll").disabled = active || !connected || !["start","done"].includes(phase);
-  el("openCalculator").disabled = active || !connected;
-  el("openCalculator").title = connected ? "" : "Sign in first";
   el("openCancelQuotes").disabled = el("openTerminate").disabled = active || !connected || phase === "lease" || pendingVariance;
   el("openCancelQuotes").title = el("openTerminate").title = !connected ? "Sign in first" : phase === "lease" || pendingVariance ? "Finish or clear the settlement first" : "";
 }
 
-let cooldownTimer;
 bridge?.addEventListener("message", ({data}) => {
   if (!pending.has(data.id)) return;
   if (data.progress?.activity) {
     settlementView.event(data.progress.activity);
     return;
   }
-  clearInterval(cooldownTimer);
   if (data.failure) {
     const request = pending.get(data.id);
     request.pause();
+    settlementView.intervene();
     if (data.failure.ecm) {
       const dialog = el("ecmReview");
       renderEcm(data.failure.ecm, data.failure.target, data.failure);
@@ -515,13 +482,14 @@ bridge?.addEventListener("message", ({data}) => {
       return;
     }
     progress.failure(data.failure.stage);
-    failurePopup(data.failure, () => {
+    failurePopup(data.failure, accepted => {
       request.resume();
-      bridge.postMessage({id:data.id, op:"acknowledge", token:data.token});
+      bridge.postMessage({id:data.id, op:accepted?"acknowledge":"decline", token:data.token});
     });
     return;
   }
   if (data.progress?.payroll) {
+    if (phase==="done" || phase==="partial") settlementView.payroll(data.progress.payroll);
     pending.get(data.id).pause();
     pending.get(data.id).resume();
     const pair = data.progress.payroll.match(/(\d+) of (\d+)/);
@@ -533,13 +501,6 @@ bridge?.addEventListener("message", ({data}) => {
     el("payStatus").textContent = data.progress.payroll;
     return;
   }
-  if (data.progress?.calculator) {
-    const request = pending.get(data.id);
-    request.pause();
-    request.resume();
-    el("calcStatus").textContent = data.progress.calculator;
-    return;
-  }
   if (data.progress?.termination || data.progress?.cancellation) {
     const request = pending.get(data.id);
     request.pause();
@@ -549,21 +510,12 @@ bridge?.addEventListener("message", ({data}) => {
   }
   if (data.progress) {
     if (typeof data.progress === "object") {
-      const {stage, cooldown} = data.progress;
+      const {stage} = data.progress;
       progress.update(stage);
       if (data.progress.ecmProgress) result(data.progress.ecmProgress);
       const operation = pending.get(data.id);
       operation.pause();
       operation.resume();
-      if (cooldown > 0) {
-        const end = Date.now() + cooldown * 1000;
-        const tick = () => {
-          const seconds = Math.max(0, Math.ceil((end - Date.now()) / 1000));
-          result("Waiting for Catch-e. Resuming automatically in " + seconds + " seconds.");
-        };
-        tick();
-        cooldownTimer = setInterval(tick, 1000);
-      }
     } else progress.update(data.progress);
     settlementView.stage(data.progress);
     return;
@@ -580,15 +532,16 @@ async function send(op, body = {}, file = null) {
   try {
     if (!bridge) throw new Error();
     if (op === "start" || op === "continue") {
-      progress.render(phase, op === "start" ? [] : currentSkipped);
+      startTracker();
+      progress.render(phase, op === "start" ? [] : currentSkipped, null, pendingEcm, op === "continue" ? settlementView.insurance() : null, pendingVariance);
       result();
-      progress.update(op === "start" ? "Settlement details" : "Lease");
+      progress.update(op === "start" ? "Settlement details" : pendingEcm ? "Employee contribution" : pendingVariance ? "Payment variances" : "Lease");
       settlementView.begin(op);
       el("work").scrollIntoView({block:"start"});
     }
     if (op.startsWith("sign_in")) el("connection").textContent = "Signing in…";
     const reply = await new Promise((resolve, reject) => {
-      const resume = () => { timeout = setTimeout(reject, ["start", "continue", "terminate", "cancel_quotes", "calculate_ecm", "payroll", "payroll_drop"].includes(op) ? 900000 : 120000); };
+      const resume = () => { timeout = setTimeout(reject, ["start", "continue", "terminate", "cancel_quotes", "payroll", "payroll_drop"].includes(op) ? 900000 : 120000); };
       const tracking = op === "start" || op === "continue";
       pending.set(id, {resolve, pause: () => {clearTimeout(timeout); if (tracking) settlementView.pause();},
         resume: () => {resume(); if (tracking) settlementView.resume();}});
@@ -597,9 +550,21 @@ async function send(op, body = {}, file = null) {
       if (file) bridge.postMessageWithAdditionalObjects({id, op}, [file]);
       else bridge.postMessage({id, op, ...body});
     });
-    if (["payroll", "payroll_drop", "payroll_open"].includes(op) || op === "calculate_ecm" || op === "terminate" || op === "cancel_quotes") {
+    if (reply.connectionLost && wasConnected) {
+      connectionLost = true;
+      notify("Connection lost","Check the last saved step before continuing.","error",()=>reconnect());
+    } else if (reply.ok && ["sign_in","sign_in_saved","reconnect","sign_out","start","continue"].includes(op)) {
+      connectionLost = false;
+      el("alerts").replaceChildren();
+    }
+    if (["payroll", "payroll_drop", "payroll_open", "skip_payroll", "options", "reports_folder"].includes(op) || op === "terminate" || op === "cancel_quotes") {
       if (el("countReview").open) el("countReview").close();
-      if (!reply.state.connected) render(reply.state);
+      if (!reply.state.connected && connected) render(reply.state);
+      else syncDesktop(reply.state);
+      if (reply.state.runWarning) {
+        el("runWarning").hidden = false;
+        el("runWarning").textContent = reply.state.runWarning;
+      }
       return reply;
     }
     if (el("ecmReview").open && ["start","continue"].includes(op)) el("ecmReview").close();
@@ -612,13 +577,26 @@ async function send(op, body = {}, file = null) {
       el("username").value = state.profile.username;
       el("environment").value = state.profile.environment;
     }
+    const restoring = reply.ok && (op.startsWith("sign_in") || op === "reconnect");
+    if (restoring) {
+      restoreDraft(state);
+      notify("Connected");
+    }
     render(state, !reply.ok && ["start","continue"].includes(op) ? reply.stage : null);
+    if (restoring && phase === "done") {
+      if (reply.restoredAdvice) showAdvice(reply.restoredAdvice);
+      else if (reply.restoredSkip) finishDocs("skipped");
+    }
+    if (reply.ok && ["testing","appearance","payroll_default","payroll_folder"].includes(op)) saved();
     if (!reply.ok || !["appearance", "testing", "get_state"].includes(op)) showReference(reply.reference);
     if (!reply.ok && ["start","continue"].includes(op)) {
       result(reply.error, "error");
     }
-    else if (!reply.ok) notice(reply.error);
-    else if (op === "get_state" && wasConnected && !connected) notice("Session expired. Sign in again.");
+    else if (!reply.ok) {
+      if (prefs.open) prefs.close();
+      notice(reply.error);
+    }
+
     if (reply.reference) {
       const section = el(["start", "continue"].includes(op) ? "details" : "login").closest("section");
       section.append(el("reference"));
@@ -626,22 +604,29 @@ async function send(op, body = {}, file = null) {
     }
     if (reply.ok && op === "start" && phase === "start") result("Stopped before correction. Order and initial Billing are saved. Press Start to review again.");
     if (reply.ok && op === "start" && phase === "lease" && !pendingEcm) el("leasePrompt").showModal();
-    if (op === "sign_out" || op === "reset") el("details").reset();
+    if (op === "sign_out" || op === "reset") {
+      el("details").reset();
+      el("alerts").replaceChildren();
+    }
     if (phase === "partial" && ["start","continue"].includes(op)) el("work").scrollIntoView({block:"start"});
     if (!reply.ok && ["start","continue","sign_in","sign_in_saved"].includes(op)) {
       const stage = reply.stage || "Operation";
       const prefix = stage + " - ";
       const message = reply.error.startsWith(prefix) ? reply.error.slice(prefix.length) : reply.error;
-      failurePopup({stage, message, reference:reply.reference,
-                    after:"PR cannot safely continue until this is resolved."});
+      const leave=["start","continue"].includes(op) && (state.recoveries?.some(r=>r.contract===el("contractId").value) || phase==="lease");
+      failurePopup({stage, message, reference:reply.reference,leave,
+                    after:leave
+                      ? "Progress saved. Check the last change in Catch-e, then resume from Unfinished settlements."
+                      : "Resolve this step before continuing dependent work."});
     }
+    return reply;
   } catch {
     if (op === "payroll_drop") return {ok:false, error:"Drop could not be completed. Check the output folder or use Browse."};
     if (op === "payroll_open") return {ok:false, error:"Could not open this document."};
     if (op === "payroll") return {ok:false, error:"No response. Check the workbook folder before retrying."};
-    if (op === "calculate_ecm") return {ok:false, error:"No response from the ECM calculator. Reopen Post Ripper."};
     if (op === "cancel_quotes") return {ok:false, error:"No response. Check the quotes in Catch-e before continuing."};
     if (op === "terminate") return {ok:false, error:"No response. Check the contract in Catch-e before continuing."};
+    if (prefs.open) prefs.close();
     settlementView.stop();
     progress.render(phase, currentSkipped);
     el("connection").textContent = "Desktop unavailable";
@@ -649,10 +634,9 @@ async function send(op, body = {}, file = null) {
     connected = false;
   } finally {
     clearTimeout(timeout);
-    clearInterval(cooldownTimer);
     pending.delete(id);
     lock(false);
-    if ((!wasConnected || op === "reset") && connected) el("contractId").focus();
+    if ((!wasConnected || op === "reset") && connected && selected === "new") el("contractId").focus();
   }
 }
 
@@ -667,9 +651,9 @@ function signIn(saved) {
 
 el("login").onsubmit = event => { event.preventDefault(); signIn(false); };
 el("saved").onclick = () => signIn(true);
-el("logout").onclick = () => send("sign_out");
+
 el("environment").onchange = environment;
-el("details").oninput = () => result(connected ? "Start runs settlement, including Lease GST reconciliation." : "Sign in to Catch-e to start a settlement.");
+el("details").oninput = () => result(connected ? "Process a novated lease through to payroll advice." : "Sign in to Catch-e to start a settlement.");
 el("details").onsubmit = event => event.preventDefault();
 el("clear").onclick = () => send("reset");
 el("start").onclick = () => {
@@ -677,6 +661,7 @@ el("start").onclick = () => {
   if (phase === "done" || phase === "partial") return send("reset");
   if (phase === "lease") return pendingEcm || pendingVariance ? send("continue") : el("leasePrompt").showModal();
   if (el("details").reportValidity()) {
+    if (warnBeforeStart()) return;
     send("start", {inputs: Object.fromEntries(fields.map(key => [key, el(key).value]))});
   }
 };
@@ -706,11 +691,6 @@ for (const key of ["settlement", "firstBilling"]) {
     input.focus();
   };
 }
-el("settings").onclick = () => {
-  el("appearance").hidden = !el("appearance").hidden;
-  el("settings").setAttribute("aria-expanded", String(!el("appearance").hidden));
-  if (!el("appearance").hidden) el("appearance").scrollIntoView({block:"start"});
-};
 const termination = el("termination");
 const contractHelp = el("batchHelp").textContent;
 el("openTerminate").onclick = () => openBatch(false);
@@ -757,12 +737,9 @@ el("terminationForm").onsubmit = async event => {
 };
 function saveAppearance() {
   paint();
-  send("appearance", {theme: el("theme").value, accent: el("accent").value});
+  return send("appearance", {theme: el("theme").value, accent: el("accent").value});
 }
 el("testing").onchange = () => send("testing", {enabled:el("testing").checked});
 el("accent").oninput = paint;
 el("accent").onchange = el("theme").onchange = saveAppearance;
-el("reset").onclick = () => { el("accent").value = "#6342b5"; saveAppearance(); };
-progress.render("start");
-send("get_state");
-
+el("reset").onclick = () => { el("accent").value = "#155be0"; saveAppearance(); };

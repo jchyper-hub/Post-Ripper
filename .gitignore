@@ -14,3 +14,5 @@
 /frontend/fonts/*
 !/frontend/fonts/Geist-Variable.woff2
 !/frontend/fonts/OFL.txt
+!/frontend/post-ripper.ico
+!/version.txt

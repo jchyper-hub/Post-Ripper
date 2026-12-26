@@ -183,12 +183,58 @@ class Run:
             self.data["issues"][-1]["acknowledged"] = True
         self.data["result"] = "processing"
 
-    def finish(self, outcome):
+    def finish(self, outcome, payroll_ready=False):
         self.end_stage()
         self.data["result"] = outcome
+        if outcome == "done" and not payroll_ready:
+            self.data["outcome"] = "outstanding_actions_resolved"
+        if payroll_ready:
+            self.data["payroll"] = {"status": "pending", "attempts": []}
+            self.data["outcome"] = "settled_pending_payroll" if outcome == "done" else "outstanding_pending_payroll"
         self.persist()
         if outcome == "lease":
             self.waiting_since = monotonic()
+
+    def payroll(self, status, elapsed=0, advice=None, reason=None):
+        """Append an export attempt without capturing names, workbook paths or identifiers."""
+        try:
+            payroll = self.data["payroll"]
+            attempt = {"status": status, "ms": round(elapsed * 1000)}
+            if reason:
+                attempt["reason"] = reason
+            payroll["attempts"].append(attempt)
+            if advice:
+                periods = [{k: r[k] for k in ("from", "through", "count", "preTax", "postTax", "total")}
+                           for r in advice["rates"]]
+                payroll.update(periods=periods, excel=len(periods), pdf=len(periods), verified=True)
+            if status != "cancelled":
+                payroll["status"] = status
+                if self.data["result"] == "partial":
+                    self.data["outcome"] = "outstanding_payroll_" + status
+                else:
+                    self.data["outcome"] = "complete" if status == "generated" else "settled_payroll_" + status
+            self.persist()
+        except Exception:
+            self.warning = WARNING
+
+    def transfer(self, size, decoded, read_ms, encoding):
+        if self.request is not None:
+            self.request.update(body_bytes=size, decoded_bytes=decoded, read_ms=read_ms, encoding=encoding)
+
+    def summary(self):
+        keys = ("reference", "result", "outcome", "processing_ms", "request_count", "payroll", "gst_basis")
+        data = {key: self.data[key] for key in keys if key in self.data}
+        data["issues"] = len(self.data["issues"])
+        requests = self.data["requests"]
+        data["performance"] = {
+            "reads": sum(r.get("elapsed_ms", 0) for r in requests if r["endpoint"] == "/fm/contract/budgets"),
+            "saves": sum(r.get("elapsed_ms", 0) for r in requests if r["endpoint"] == "/fm/contract/budgets/update"),
+            "wait": self.data["pacing_ms"] + self.data["cooldown_ms"],
+            "bytes": sum(r.get("body_bytes", 0) for r in requests),
+            "decoded": sum(r.get("decoded_bytes", 0) for r in requests),
+            "gzip": sum(r.get("encoding") == "gzip" for r in requests),
+        }
+        return data
 
     def decision(self, name, outcome, basis):
         self.data["decisions"][name] = dict(outcome=outcome, basis=basis)
@@ -217,6 +263,11 @@ class Run:
         history = self.data.setdefault("billing_calendars", [])
         if not history or history[-1] != calendar:
             history.append(calendar)
+
+    def gst_basis(self, code, net, actual, rounded, count, outcome):
+        self.data.setdefault("gst_basis", []).append(dict(stage=self.stage_row["stage"], code=code,
+            net=number(net), saved=number(actual), rounded=number(rounded), difference=number(actual - rounded),
+            rows=count, outcome=outcome))
 
     def gst_check(self, code, net, rounded, actual, count, period, outcome):
         self.data.setdefault("gst_checks", []).append(dict(code=code, net=number(net), rounded=number(rounded),

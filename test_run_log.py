@@ -63,6 +63,41 @@ class TestingModeTests(unittest.TestCase):
         self.assertIsNone(reply["state"]["runWarning"])
         return load_reports(Path(case.tmp.name)/"runs", [code])[0]
 
+    def test_payroll_export_in_single_report(self):
+        from catch_e_client import APIError
+        case = self.fixture()
+        configure(case, VARIANTS[0])
+        case.start()
+        done = case.resume()
+        self.assertEqual(self.report(case, done)["payroll"]["status"], "pending")
+        advice = dict(contractId="123456", folder="private-folder", rates=[
+            dict(stem="private-filename", **{"from":"2027-01-01", "through":"2027-12-31",
+                 "count":26,"preTax":"750.39","postTax":"145.67","total":"896.06"})])
+        with patch("payroll_advice.prepare", side_effect=[APIError("private-folder"), None, advice]):
+            failed = case.ws.handle({"op":"payroll"})
+            self.assertFalse(failed["ok"])
+            self.assertEqual(self.report(case, failed)["outcome"], "settled_payroll_failed")
+            case.ws.handle({"op":"payroll"})
+            reply = case.ws.handle({"op":"payroll"})
+        data = self.report(case, reply)
+        self.assertEqual(data["outcome"], "complete")
+        payroll = data["payroll"]
+        self.assertEqual([a["status"] for a in payroll["attempts"]], ["failed","cancelled","generated"])
+        self.assertEqual((payroll["excel"],payroll["pdf"],payroll["verified"]), (1,1,True))
+        self.assertEqual(payroll["periods"][0]["postTax"], "145.67")
+        self.assertNotIn("private-", json.dumps(data))
+        self.assertEqual(len(list((Path(case.tmp.name)/"runs").glob("RUN-*.json"))),1)
+        self.assertEqual(case.ws.handle({"op":"reset"})["state"]["report"]["outcome"],"complete")
+
+    def test_payroll_skip_in_single_report(self):
+        case = self.fixture()
+        configure(case, VARIANTS[0])
+        case.start()
+        case.resume()
+        reply = case.ws.handle({"op":"skip_payroll"})
+        self.assertEqual(self.report(case,reply)["outcome"],"settled_payroll_skipped")
+        self.assertFalse(case.ws.payroll_pending)
+
     def test_six_settlements_identical(self):
         reports = []
         for variant in VARIANTS:

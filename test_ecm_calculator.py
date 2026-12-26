@@ -62,6 +62,16 @@ class CalculatorTests(unittest.TestCase):
         request = self.bridge.decode(APP_PAGE, json.dumps(dict(op="calculate_ecm", id=1, contractId=target)))
         return self.bridge.respond(request)
 
+    def test_operating_saved_comparison(self):
+        for record in (self.contract, self.quote):
+            record.update(fbt_benefit_type="operating", fbt_business_use=85)
+        reply = self.submit()
+        self.assertTrue(reply["ok"], reply.get("error"))
+        plan = reply["comparison"]
+        self.assertEqual([r["proposed"] for r in plan["years"]], ["15.00", "30.00"])
+        self.assertEqual(plan["rows"][0]["saved"], ["501.00", "501.00"])
+        self.assertFalse(any("embed=fbt" in path for path in self.calls))
+
     def test_already_billed_read_only(self):
         before = self.ws.snapshot()
         reply = self.submit()

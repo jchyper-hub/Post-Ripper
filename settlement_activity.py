@@ -92,6 +92,9 @@ class Activity:
             row = args[0]
             if isinstance(row, dict) and self.read:
                 if self.route == "/fm/contracts/{id}":
+                    term = str(row.get("term", ""))
+                    if term.isdecimal() and 0 < len(term) <= 3 and int(term):
+                        self.data["term"] = int(term)
                     parts = [row.get(k) for k in ("manufacturer_name", "model_name", "variant_name")]
                     vehicle = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
                     if not vehicle and isinstance(row.get("description"), str):
@@ -101,7 +104,11 @@ class Activity:
                     if row.get("fbt_treatment_type") == "ev-exempt-reportable":
                         self.data["treatment"] = "EV exempt"
                     elif row.get("ecm_flag") == "yes":
-                        self.data["treatment"] = "ECM"
+                        self.data["treatment"] = "ECM \u00b7 Operating" if row.get("fbt_benefit_type") == "operating" else "ECM \u00b7 Statutory"
+                elif self.route == "/fm/contract/billing/status":
+                    upcoming = (row.get("rental_billing_summary") or {}).get("next") or {}
+                    net = upcoming.get("net") if isinstance(upcoming, dict) else None
+                    self.data["rental"] = str(net) if net is not None and str(net).replace(".", "", 1).isdecimal() else None
                 elif self.route == "/gb/pay-cycles/{id}" and isinstance(row.get("pay_cycle_code"), str):
                     self.data["cycle"] = row["pay_cycle_code"]
             self.emit(line="Received " + self.subject if self.read else "Save response received · " + self.subject)
@@ -125,6 +132,8 @@ class Activity:
             elif key.startswith("ecm_period_") and outcome == "verified":
                 self.emit(line="Verified ECM and clearing from billing " + key.rsplit("_", 1)[1])
             elif key == "ecm" and outcome == "verified":
+                if getattr(self, "first_post_tax", None):
+                    self.data["firstPostTax"] = self.first_post_tax
                 self.emit(line="Verified all saved ECM adjustments")
             elif key == "insurance":
                 self.data["insurance"] = outcome
@@ -134,5 +143,7 @@ class Activity:
             if plan.get("skip"):
                 self.emit(line=plan["skip"])
             elif plan.get("rows"):
+                first = plan["rows"][0].get("contribution") or []
+                self.first_post_tax = str(first[2]) if len(first) == 3 else None
                 years = len({r["year"] for r in plan["rows"]})
                 self.emit(line=f"Calculated employee contributions across {years} FBT years")

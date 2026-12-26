@@ -42,6 +42,10 @@ class DesktopBridge:
             return None
         operation = request.get("op")
         base = {"id", "op"}
+        if operation == "continue" and set(request) == base | {"deferLease"}:
+            return request if request["deferLease"] is True else None
+        if operation == "start" and set(request) == base | {"resumeKey", "revision", "retryStage"}:
+            return request if all(isinstance(request[k], str) for k in ("resumeKey", "revision", "retryStage")) else None
         if operation in ("acknowledge", "decline", "replace_finance"):
             if operation == "replace_finance":
                 value = request.get("financeRef")
@@ -50,9 +54,9 @@ class DesktopBridge:
                 base.add("financeRef")
             token = request.get("token")
             return request if set(request) == base | {"token"} and isinstance(token, str) and len(token) == 32 else None
-        if operation in ("get_state", "sign_out", "continue", "reset", "payroll", "payroll_drop", "payroll_folder", "payroll_default"):
+        if operation in ("reconnect", "reports_folder", "skip_payroll", "get_state", "sign_out", "continue", "reset", "payroll", "payroll_drop", "payroll_folder", "payroll_default"):
             return request if set(request) == base else None
-        fields = {"payroll_open": {"index", "kind"}, "calculate_ecm": {"contractId"}, "cancel_quotes": {"quoteIds"}, "terminate": {"contractId", "date"}, "testing": {"enabled"}, "sign_in": {"profile", "password"}, "sign_in_saved": {"profile"},
+        fields = {"options": {"options"}, "payroll_open": {"index", "kind"}, "calculate_ecm": {"contractId"}, "cancel_quotes": {"quoteIds"}, "terminate": {"contractId", "date"}, "testing": {"enabled"}, "sign_in": {"profile", "password"}, "sign_in_saved": {"profile"},
                   "appearance": {"theme", "accent"}, "start": {"inputs"}}
         if isinstance(operation, str) and operation in fields and set(request) == base | fields[operation]:
             return request
@@ -98,6 +102,19 @@ def configure_content(control, assets, bridge, fail):
     bridge.workspace.choose_payroll = choose_payroll
     operation_lock = Lock()
     waiting = {}
+
+    def confirm_close(sender, args):
+        from System.Windows.Forms import MessageBox, MessageBoxButtons, MessageBoxIcon, MessageBoxDefaultButton
+        ws = bridge.workspace
+        pending = ws.job and (ws.job.phase == "lease" or ws.payroll_pending)
+        if not args.Cancel and (operation_lock.locked() or pending):
+            answer = MessageBox.Show(control, "Closing now may leave work unfinished. Check any saved changes "
+                                     "in Catch-e before restarting. Close Post Ripper?",
+                                     "Work in progress", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                                     MessageBoxDefaultButton.Button2)
+            args.Cancel = answer != DialogResult.Yes
+
+    control.FormClosing += confirm_close
 
     def guard_navigation(_sender, args):
         args.Cancel = not allows_page(str(args.Uri))
@@ -216,12 +233,50 @@ def startup_error(message):
         print(message, file=sys.stderr)
 
 
+def window_preferences(form, store):
+    from System.Windows.Forms import FormWindowState, FormStartPosition, Screen
+    from System.Drawing import Rectangle
+
+    path = store.directory / "window.json"
+    if path.is_file():
+        try:
+            if path.stat().st_size > 1024:
+                raise ValueError
+            x, y, width, height, maximised = json.loads(path.read_text(encoding="utf-8"))
+            if type(maximised) is not bool or not all(type(n) is int and abs(n) < 100000 for n in (x,y,width,height)):
+                raise ValueError
+            bounds = Rectangle(x, y, width, height)
+            if store.options["remember"] and width >= 540 and height >= 500:
+                area = Screen.FromRectangle(bounds).WorkingArea
+                if area.IntersectsWith(bounds):
+                    width, height = min(width, area.Width), min(height, area.Height)
+                    form.StartPosition = FormStartPosition.Manual
+                    form.SetBounds(max(area.Left, min(x, area.Right-width)), max(area.Top, min(y, area.Bottom-height)), width, height)
+            if store.options["maximise"] and maximised:
+                form.WindowState = FormWindowState.Maximized
+        except (OSError, TypeError, ValueError):
+            store.notice = "Window position unavailable. Using the default size."
+
+    def save(sender, args):
+        if args.Cancel:
+            return
+        try:
+            bounds = form.Bounds if form.WindowState == FormWindowState.Normal else form.RestoreBounds
+            store.directory.mkdir(parents=True, exist_ok=True)
+            saved = [bounds.X, bounds.Y, bounds.Width, bounds.Height, form.WindowState == FormWindowState.Maximized]
+            path.write_text(json.dumps(saved), encoding="utf-8")
+        except OSError:
+            # A failed window preference must not prevent shutdown.
+            return
+    form.FormClosing += save
+
+
 def run_desktop(store, workspace, *, on_ready=None):
     if os.name != "nt":
         startup_error("Post Ripper requires Windows and Microsoft Edge WebView2.")
         return 1
     assets = ROOT / "frontend"
-    if not all((assets / name).is_file() for name in ("index.html", "styles.css", "progress.js", "settlement.css", "settlement.js", "app.js")):
+    if not all((assets / name).is_file() for name in ("index.html", "styles.css", "progress.js", "settlement.css", "settlement.js", "app.js", "workspace.css", "workspace.js", "calculators.js", "desktop.js", "desktop.css", "post-ripper.ico")):
         startup_error("The Post Ripper interface files are missing. Use the complete application folder.")
         return 1
     try:
@@ -234,7 +289,7 @@ def run_desktop(store, workspace, *, on_ready=None):
         startup_error("Post Ripper requires the Microsoft Edge WebView2 Runtime.")
         return 1
     webview.settings.update(ALLOW_DOWNLOADS=False, ALLOW_FILE_URLS=False, OPEN_EXTERNAL_LINKS_IN_BROWSER=False)
-    window = webview.create_window("Post Ripper 1.2.25", width=1080, height=740, min_size=(540, 500),
+    window = webview.create_window("Post Ripper 1.2.31", width=1080, height=740, min_size=(540, 500),
                                    background_color="#17171e" if store.theme == "dark" else "#faf9fc")
     failed = False
 
@@ -246,12 +301,13 @@ def run_desktop(store, workspace, *, on_ready=None):
 
     def prepare():
         configure_content(window.native, assets, DesktopBridge(workspace), fail)
+        window_preferences(window.native, store)
         if on_ready:
             on_ready(window)
 
     window.events.before_show += prepare
     window.events.closed += workspace.close
-    webview.start(gui="edgechromium", debug=False, private_mode=True)
+    webview.start(gui="edgechromium", debug=False, private_mode=True, icon=str(assets / "post-ripper.ico"))
     return int(failed)
 
 

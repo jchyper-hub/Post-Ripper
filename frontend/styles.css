@@ -1,5 +1,5 @@
 @font-face{font-family:Geist;src:url("fonts/Geist-Variable.woff2") format("woff2");font-weight:100 900}
-:root{--bg:#faf9fc;--surface:#fff;--ink:#231f35;--muted:#686577;--line:#e8e6ef;--border:#d3cfdd;--good:#1b705b;--bad:#923c31;--accent:#6342b5;--on:#fff}
+:root{--bg:#faf9fc;--surface:#fff;--ink:#231f35;--muted:#686577;--line:#e8e6ef;--border:#d3cfdd;--good:#1b705b;--bad:#923c31;--accent:#155be0;--on:#fff}
 :root.dark{color-scheme:dark;--bg:#17171e;--surface:#22222b;--ink:#efedf5;--muted:#bab7c9;--line:#393943;--border:#555562;--good:#65dbb9;--bad:#ffafa6}
 :root{
   --pad:clamp(24px,4vw,58px);--rail:clamp(236px,24vw,268px);--top:66px;

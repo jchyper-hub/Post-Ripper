@@ -36,6 +36,21 @@ class PayrollTests(unittest.TestCase):
     def calculate(self, cycle="monthly", lcc="0.00"):
         return deductions(self.contract, self.contract.copy(), self.billing, self.rows, cycle, Decimal(lcc))
 
+    def test_operating_uses_verified_lease_amounts(self):
+        self.contract.update(fbt_benefit_type="operating", fbt_business_use=85)
+        for row in self.rows:
+            net, gst = {"ECM": (105, 10.50), "ECMC": (-105, -10.50), "FIN": (700,70)}[row["posting_class_code"]]
+            row.update(amount_net=net, amount_gst=gst)
+        rate, = self.calculate()["rates"]
+        self.assertEqual((rate["count"], rate["preTax"], rate["postTax"]), (3, "595.00", "115.50"))
+        self.contract["fbt_business_use"] = 100
+        with self.assertRaises(APIError):
+            self.calculate()
+        for row in self.rows:
+            if row["posting_class_code"] != "FIN":
+                row.update(amount_net=0, amount_gst=0)
+        self.assertEqual(self.calculate()["rates"][0]["postTax"], "0.00")
+
     def test_ecm(self):
         first, second = self.calculate(lcc="2.50")["rates"]
         self.assertEqual([first], [{"from":"2027-03-10", "through":"2027-03-10", "count":1,

@@ -12,6 +12,7 @@ from shutil import copyfile
 from zipfile import BadZipFile, ZipFile
 
 import ecm
+from external_apps import external_launch
 from app_settings import known_status_account
 from billing_count import billing_dates
 from catch_e_client import APIError, identifier
@@ -53,8 +54,9 @@ def deductions(contract, quote, billing, budgets, cycle, lcc):
         raise APIError("Contract and quote have different client or driver details.")
     skip = ecm.eligibility(contract, quote)
     ev = contract.get("fbt_treatment_type") == "ev-exempt-reportable"
-    if skip and not ev:
-        raise APIError("Payroll Advice supports statutory ECM and exempt EV contracts.")
+    zero_ecm = ev or bool(skip and skip.get("operating"))
+    if skip and not zero_ecm:
+        raise APIError("Payroll Advice supports statutory ECM, Operating Cost ECM and exempt EV contracts.")
     try:
         start = date.fromisoformat(contract["contract_start"])
         structure = billing["billing_structure"]
@@ -89,7 +91,7 @@ def deductions(contract, quote, billing, budgets, cycle, lcc):
             raise APIError("Missing Finance budget for " + day)
         net, gst = rows.get("ECM", (zero, zero))
         if (rows.get("ECMC", (zero, zero)) != (-net, -gst) or gst < 0
-                or (ev and (net or gst)) or (not ev and net <= 0)):
+                or (zero_ecm and (net or gst)) or (not zero_ecm and net <= 0)):
             raise APIError("Check the saved ECM and ECM Clearing amounts for " + day)
         rental, tax = map(sum, zip(*rows.values()))
         invoice = rental + tax
@@ -240,7 +242,8 @@ def export(source, folder, reader, status, expected=None):
     excel = book = None
     failure = "Desktop Microsoft Excel is required for Payroll Advice."
     try:
-        excel = DispatchEx("Excel.Application")
+        with external_launch():
+            excel = DispatchEx("Excel.Application")
         excel.Visible = False
         excel.DisplayAlerts = False
         excel.EnableEvents = False
@@ -294,6 +297,8 @@ def prepare(api, choose, progress, job=None, directory=""):
         return None
     path = Path(selected)
     root = Path(directory) if directory else path.parent
+    if not root.is_dir():
+        raise APIError("The payroll output folder is unavailable. Choose a different folder and try again.")
 
     def status(text):
         progress({"payroll": text})

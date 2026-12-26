@@ -49,6 +49,20 @@ class ActivityTests(unittest.TestCase):
             self.assertNotIn(private, json.dumps(messages))
         self.assertEqual(case.ws.handle(dict(op="reset"))["state"]["summary"], {})
 
+    def test_live_facts_only_use_received_values(self):
+        view = Activity()
+        with view.track(lambda message: None):
+            observe("sending", "GET", "/fm/contracts/123456", None)
+            observe("received", {"term": "60"})
+            observe("sending", "GET", "/fm/contract/billing/status", None)
+            observe("received", {"rental_billing_summary": {"next": {"net": "910.01"}}})
+            self.assertEqual(view.snapshot()["term"], 60)
+            self.assertEqual(view.snapshot()["rental"], "910.01")
+            observe("ecm_preview", {"rows": [{"year": "2027", "contribution": ["10","1","11"]}]})
+            self.assertNotIn("firstPostTax", view.snapshot())
+            observe("decision", "ecm", "verified", "one paired change")
+            self.assertEqual(view.snapshot()["firstPostTax"], "11")
+
     def test_request_failure_does_not_report_success(self):
         view, events = Activity(), []
         with view.track(events.append):
@@ -73,6 +87,7 @@ class ActivityTests(unittest.TestCase):
         lines = [item["line"] for item in activity]
         self.assertEqual(sum(line.startswith("Verified ECM and clearing") for line in lines), 3)
         self.assertIn("Verified all saved ECM adjustments", lines)
+        self.assertEqual(state["summary"]["firstPostTax"], str(state["ecm"]["rows"][0]["contribution"][2]))
         self.assertFalse(state["summary"].get("incomplete"))
 
     def test_display_fault_does_not_affect_receipts(self):

@@ -110,15 +110,31 @@ def gst_plan(snapshot, changes):
         raise ManualLease("Check the proposed net changes against the saved Lease budgets.")
     taxable = any(gst for _, gst, _ in rates.values())
     if not taxable and not changes:
+        for code, (net, gst, _) in rates.items():
+            if net:
+                observe("gst_basis", code, net, gst, expected_gst(net, True), len(dates), "All GST zero")
         raise ManualLease("Check the GST basis in Catch-e.")
     # Individual cent rounding can accumulate across classes. Only Finance
     # may already carry the exact balancing difference from a previous save.
     balanced = sum(g for _, g, _ in rates.values()) == expected_gst(sum(n for n, _, _ in rates.values()), taxable)
+    # Only tolerate cent differences on incoming uniform rates. Saved updates
+    # must still match the exact submitted GST in verify_changed.
+    manual = False
+    for code, (net, gst, _) in rates.items():
+        rounded = expected_gst(net, taxable)
+        if gst == rounded or (code == "FIN" and balanced):
+            continue
+        truncated = (net / 10).quantize(CENT, rounding=ROUND_DOWN)
+        acceptable = code in LEASE_BUDGETS and (
+            gst == truncated or (gst > 0 and rounded > 0 and abs(gst - rounded) == CENT))
+        observe("gst_basis", code, net, gst, rounded, len(dates),
+                "Rounding" if acceptable else "Manual review")
+        if not acceptable:
+            manual = True
+    if manual:
+        raise ManualLease("Check the GST basis in Catch-e.")
     total, other = Decimal(0), Decimal(0)
     for code, (net, gst, _) in rates.items():
-        if (taxable and not (code == "FIN" and balanced)
-                and gst not in (expected_gst(net, True), (net / 10).quantize(CENT, rounding=ROUND_DOWN))):
-            raise ManualLease("Check the GST basis in Catch-e.")
         if code in changes:
             net = amount(changes[code]["amount_net"])
         total += net
